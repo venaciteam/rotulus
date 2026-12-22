@@ -1,0 +1,41 @@
+[package]
+name = "rotulus"
+version = "0.1.3"
+edition = "2024"
+description = "Prompteur pour Windows qui suit la voix"
+# Avec une permission additionnelle pour les bibliothèques CUDA de NVIDIA (EXCEPTION.md).
+license = "GPL-3.0-or-later"
+repository = "https://github.com/venaciteam/rotulus"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+candle = { version = "0.9", package = "candle-core" }
+candle-nn = "0.9"
+candle-transformers = "0.9"
+cpal = "0.18"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+hf-hub = { version = "0.4.3", default-features = false, features = ["ureq", "rustls-tls"] }
+kaudio = "0.2.1"
+libloading = "0.8"
+moshi = "0.6.4"
+pulldown-cmark = { version = "0.13", default-features = false }
+regex = "1"
+rfd = "0.18"
+sentencepiece = "0.11"
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.10"
+velopack = "1.2"
+serde_json = "1.0.154"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+zip = { version = "7", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[build-dependencies]
+embed-resource = "3.0"
+
+[features]
+default = ["cuda"]
+# Reconnaissance vocale sur la carte graphique NVIDIA.
+cuda = ["candle/cuda", "candle-nn/cuda", "moshi/cuda"]

@@ -1,0 +1,19 @@
+[env]
+# Opus (lecture des fichiers audio d'essai) date d'avant CMake 4.
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+
+[target.x86_64-pc-windows-msvc]
+# Bibliothèques C de Windows liées dans le programme (les noyaux CUDA de candle
+# sont compilés ainsi) : rien à installer à part chez les utilisateurs.
+#
+# Bibliothèques CUDA chargées à la demande (/DELAYLOAD) : le programme démarre
+# même quand elles manquent, et les télécharge au premier lancement (deps.rs).
+# Seule exception, cudart64_12.dll (0,6 Mo) : les noyaux compilés par nvcc s'y
+# enregistrent dès le démarrage ; elle est livrée à côté du programme.
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/DELAYLOAD:nvcuda.dll",
+    "-C", "link-arg=/DELAYLOAD:cublas64_12.dll",
+    "-C", "link-arg=/DELAYLOAD:curand64_10.dll",
+    "-C", "link-arg=delayimp.lib",
+]
