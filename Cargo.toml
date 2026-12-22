@@ -1,6 +1,6 @@
 [package]
 name = "rotulus"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "Prompteur pour Windows qui suit la voix"
 # Avec une permission additionnelle pour les bibliothèques CUDA de NVIDIA (EXCEPTION.md).

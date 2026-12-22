@@ -30,7 +30,7 @@ Rotulus n'est pas signé : le message de Windows au premier lancement et les ét
 - **Reprises et sauts** : une phrase recommencée fait revenir le texte en arrière ; un passage sauté le fait avancer. Un mot mal reconnu ne fait pas perdre la place.
 - **Nombres** : ceux écrits en chiffres sont reconnus quand ils sont dits en toutes lettres (« 2022 », « 89,99 $ », « 40 % »).
 - **Scripts Markdown** : titres, gras et italique s'affichent sans leurs symboles. Commentaires, légendes et sources sont masqués ([détail](#scripts-reconnus)).
-- **Enregistrement à plusieurs** : les répliques des autres voix sont mises à part et jamais attendues. Leurs noms se choisissent avec le bouton « Noms des voix… » (à partir de la version 0.1.4).
+- **Enregistrement à plusieurs** : les répliques des autres voix sont mises à part et jamais attendues. Leurs noms se choisissent avec le bouton « Noms des voix… ».
 - **Fichier suivi** : un script modifié dans un autre logiciel est rechargé tout seul. Le dernier script ouvert et la position dans chaque script sont retenus.
 - **Affichage réglable** : taille du texte, largeur de la colonne, hauteur de la ligne de lecture, plein écran.
 - **Rien ne part** : ni compte, ni serveur, ni abonnement.
