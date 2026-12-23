@@ -1,10 +1,17 @@
-# Rotulus
+<p align="center">
+  <img src="assets/logo/rotulus-512.png" alt="Logo de Rotulus" width="112">
+</p>
 
-**Le prompteur qui suit la voix.** Windows, en français, sans connexion.
+<h1 align="center">Rotulus</h1>
+
+<p align="center">
+  <strong>Le prompteur qui suit la voix.</strong><br>
+  Windows, en français, sans connexion
+</p>
 
 Le texte défile tout seul au rythme de la lecture, revient en arrière quand une phrase est reprise et saute les passages qui ne se lisent pas. La reconnaissance vocale tourne entièrement sur l'ordinateur, sur la carte graphique : aucun son ne sort de la machine.
 
-*Rotulus* : en latin, le rouleau de parchemin qu'on déroulait de haut en bas pour lire, ancêtre du mot « rôle ».
+*Rotulus* : en latin, le rouleau de parchemin déroulé de haut en bas pour la lecture, ancêtre du mot « rôle ».
 
 ![Rotulus pendant une lecture : la ligne en cours est éclairée, les lignes lues sont grisées, la réplique d'une autre voix est mise à part](docs/captures/lecture.png)
 
