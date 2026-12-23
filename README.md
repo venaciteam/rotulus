@@ -119,6 +119,8 @@ Rotulus ne collecte rien et n'envoie rien. Le son du micro est traité sur l'ord
 
 Les bugs et les idées sont les bienvenus dans les [issues](../../issues) du dépôt (un compte GitHub est nécessaire, et une issue est publique). Indiquer la version de Rotulus, la carte graphique et son pilote, et, si possible, joindre un petit script qui reproduit le problème.
 
+Sans compte GitHub, ou pour un message privé : contact@vena.city.
+
 ## Pour développer
 
 Prérequis : [Rust](https://rustup.rs), Visual Studio Build Tools (C++), CUDA Toolkit 12.9 (sans son pilote si le pilote installé est plus récent), CMake.
