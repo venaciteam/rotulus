@@ -4,7 +4,8 @@
 //! Règles :
 //! - en-tête YAML, commentaires `%% … %%`, encadrés `> [!…]` et balises HTML
 //!   (`<mark …>`) retirés ;
-//! - tout ce qui suit le premier `---` (les sources) est ignoré ;
+//! - tout ce qui suit le premier `---` (les sources) est ignoré, et signalé si ce ne sont pas
+//!   des sources ;
 //! - `# Titre` : affiché, jamais attendu ;
 //! - `**[À L'ÉCRAN]** …` : encart affiché, jamais attendu ;
 //! - `**[VOIX 2]** …`, ou `**[NOM]** …` pour les noms donnés dans les réglages :
@@ -69,6 +70,8 @@ pub struct Stats {
     pub marks: usize,
     pub callouts: usize,
     pub sources_cut: bool,
+    /// La fin masquée par un `---` n'est pas une liste de sources : trait mis entre deux parties ?
+    pub rest_cut: bool,
     pub frontmatter: bool,
 }
 
@@ -92,9 +95,50 @@ static LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[-*+]|\d+[.)])\
 static TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\*\*\[([^\]]{1,40})\]\*\*\s*").unwrap());
 static SCREEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^à\s+l['’]\s*écran$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)^[àa]\s+l['’]\s*[ée]cran$").unwrap());
 static VOICE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^voix\s*\d+$").unwrap());
+
+/// Script d'exemple proposé par l'écran d'accueil, le même que celui du README et du site.
+pub const EXAMPLE: &str = include_str!("../docs/premier-script.txt");
+
+/// Caractères 0x80 à 0x9F de l'ancien encodage de Windows (1252) ; les autres sont ceux de Latin-1.
+const CP1252: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+];
+
+/// Débuts de fichiers qui ne sont pas du texte à lire : PDF, WordPad (RTF), Word et LibreOffice (archives).
+const NOT_TEXT: [&[u8]; 3] = [b"%PDF", b"{\\rtf", b"PK\x03\x04"];
+
+/// Contenu d'un fichier texte, quel que soit l'encodage choisi dans le Bloc-notes : UTF-8 avec ou
+/// sans marque de début, UTF-16, ou l'ancien « ANSI ». Rien si ce n'est pas du texte (Word, PDF…).
+pub fn decode(bytes: &[u8]) -> Option<String> {
+    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
+        String::from_utf16(&units).ok()
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        // Un octet nul n'existe dans aucun texte de ces encodages.
+        _ if bytes.contains(&0) || NOT_TEXT.iter().any(|m| bytes.starts_with(m)) => None,
+        _ => Some(match std::str::from_utf8(bytes) {
+            Ok(s) => s.strip_prefix('\u{feff}').unwrap_or(s).to_string(),
+            Err(_) => bytes
+                .iter()
+                .map(|&b| if (0x80..0xa0).contains(&b) { CP1252[b as usize - 0x80] } else { b as char })
+                .collect(),
+        }),
+    }
+}
+
+/// Lit un script sur le disque.
+pub fn read(path: &std::path::Path) -> std::io::Result<String> {
+    decode(&std::fs::read(path)?).ok_or_else(|| {
+        std::io::Error::other("ce n'est pas un fichier texte (.txt ou .md)")
+    })
+}
 
 /// Longueur maximale d'une étiquette (voir `TAG`).
 const LABEL_MAX: usize = 40;
@@ -148,10 +192,16 @@ pub fn parse(source: &str, voices: &[String]) -> Script {
 
     let mut blocks = Vec::new();
     let mut in_callout = false;
-    for raw in md.lines() {
+    let mut lines = md.lines();
+    while let Some(raw) = lines.next() {
         let trimmed = raw.trim();
         if RULE.is_match(trimmed) {
             stats.sources_cut = true;
+            // Première ligne écrite après le trait : un titre « Sources », ou une suite du script ?
+            stats.rest_cut = lines
+                .map(|l| l.trim_start_matches(|c: char| c.is_whitespace() || "#*_>-".contains(c)).to_lowercase())
+                .find(|l| !l.is_empty())
+                .is_some_and(|l| !l.starts_with("source"));
             break;
         }
         // Encadrés Obsidian : `> [!type]` puis toutes les lignes `>` qui suivent.
@@ -379,8 +429,54 @@ mod tests {
         assert_eq!(voice_name("a] b"), None);
         assert_eq!(voice_name("voix 3"), None);
         assert_eq!(voice_name("À l’écran"), None);
+        // Majuscules accentuées difficiles à taper : « A L'ECRAN » vaut « À L'ÉCRAN ».
+        assert_eq!(voice_name("A L'ECRAN"), None);
+        assert_eq!(parse("**[A L'ECRAN]** Titre", &[]).blocks[0].kind, Kind::Screen);
         assert_eq!(voice_name(&"x".repeat(41)), None);
         assert!(same_label("CAMILLE", " camille "));
+    }
+
+    #[test]
+    fn suite_masquee() {
+        let cut = |src: &str| {
+            let s = parse(src, &[]).stats;
+            (s.sources_cut, s.rest_cut)
+        };
+        assert_eq!(cut("Un.\n\nDeux.\n"), (false, false));
+        assert_eq!(cut(SAMPLE), (true, false));
+        assert_eq!(cut("Un.\n\n---\n\n**Sources :**\n"), (true, false));
+        assert_eq!(cut("Un.\n\n# Sources\n\n- lien\n"), (true, false));
+        assert_eq!(cut("Un.\n\n---\n"), (true, false));
+        // Trait mis entre deux parties : la suite disparaît, il faut le dire.
+        assert_eq!(cut("Un.\n\n---\n\n# Partie deux\n\nDeux.\n"), (true, true));
+    }
+
+    #[test]
+    fn encodages() {
+        assert_eq!(decode("L’été".as_bytes()).as_deref(), Some("L’été"));
+        assert_eq!(decode("\u{feff}# Titre".as_bytes()).as_deref(), Some("# Titre"));
+        assert_eq!(decode(b"L\x92\xe9t\xe9 \x9cuvre, 3 \x80").as_deref(), Some("L’été œuvre, 3 €"));
+        assert_eq!(decode(b"\xff\xfe\xc9\x00t\x00").as_deref(), Some("Ét"));
+        assert_eq!(decode(b"\xfe\xff\x00\xc9\x00t").as_deref(), Some("Ét"));
+        assert_eq!(decode(b""), Some(String::new()));
+        // Un document Word est une archive : pas du texte.
+        assert_eq!(decode(b"PK\x03\x04\x14\x00\x06\x00"), None);
+        assert_eq!(decode(b"%PDF-1.7 ..."), None);
+        assert_eq!(decode(b"{\\rtf1\\ansi Bonjour}"), None);
+    }
+
+    /// Le script d'exemple montre ce que disent le README et le site.
+    #[test]
+    fn script_d_exemple() {
+        let s = parse(EXAMPLE, &["Camille".into()]);
+        let voice = Kind::Voice("CAMILLE".into());
+        assert_eq!(
+            s.blocks.iter().map(|b| b.kind.clone()).collect::<Vec<_>>(),
+            vec![Kind::Heading(1), Kind::Text, Kind::Text, Kind::Screen, Kind::Heading(1), voice.clone(), voice, Kind::Text]
+        );
+        assert_eq!((s.stats.comments, s.stats.rest_cut), (1, true));
+        // Sans le nom dans les réglages : deux notes, à ajouter d'un clic.
+        assert_eq!(parse(EXAMPLE, &[]).blocks.iter().filter(|b| b.kind == Kind::Note("CAMILLE".into())).count(), 2);
     }
 
     #[test]

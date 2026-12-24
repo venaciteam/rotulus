@@ -1,0 +1,21 @@
+# Mon premier script
+
+Bonjour et bienvenue. Cette phrase se lit à voix haute.
+
+Un retour à la ligne change de paragraphe. Un mot entre doubles étoiles s'affiche en **gras**.
+
+%% Une note pour soi : elle n'apparaît jamais à l'écran. %%
+
+**[À L'ÉCRAN]** Titre de la vidéo
+
+# À deux voix
+
+**[CAMILLE]** _(avec le sourire)_ Cette réplique est lue par Camille.
+
+**[CAMILLE]** Son nom revient au début de chaque paragraphe.
+
+Et la lecture reprend ici, sans rien devant : ce texte est le vôtre.
+
+---
+
+Tout ce qui suit cette ligne de trois tirets reste masqué : sources, idées, brouillon.

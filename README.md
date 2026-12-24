@@ -36,7 +36,7 @@ Rotulus n'est pas signé : le message de Windows au premier lancement et les ét
 - **Suivi de la voix** : la ligne en cours s'éclaire sur la ligne de lecture, et passe à la suivante un peu avant la fin pour compenser le court retard de la reconnaissance (environ 0,7 s).
 - **Reprises et sauts** : une phrase recommencée fait revenir le texte en arrière ; un passage sauté le fait avancer. Un mot mal reconnu ne fait pas perdre la place.
 - **Nombres** : ceux écrits en chiffres sont reconnus quand ils sont dits en toutes lettres (« 2022 », « 89,99 $ », « 40 % »).
-- **Scripts Markdown** : titres, gras et italique s'affichent sans leurs symboles. Commentaires, légendes et sources sont masqués ([détail](#scripts-reconnus)).
+- **De simples fichiers texte** : un `.txt` écrit avec le Bloc-notes, ou un `.md` d'Obsidian et des autres éditeurs Markdown. Titres, gras et italique s'affichent sans leurs symboles ; commentaires, encadrés et sources sont masqués ([premier script](#écrire-son-premier-script), [détail](#scripts-reconnus)).
 - **Enregistrement à plusieurs** : les répliques des autres voix sont mises à part et jamais attendues. Leurs noms se choisissent avec le bouton « Noms des voix… ».
 - **Fichier suivi** : un script modifié dans un autre logiciel est rechargé tout seul. Le dernier script ouvert et la position dans chaque script sont retenus.
 - **Affichage réglable** : taille du texte, largeur de la colonne, hauteur de la ligne de lecture, plein écran.
@@ -57,7 +57,7 @@ Ensuite, plus besoin de connexion.
 
 ## Prise en main
 
-1. Ouvrir un script `.md` : bouton « Ouvrir un script… », `Ctrl+O`, ou glisser le fichier sur la fenêtre. Pour essayer : [docs/exemple.md](docs/exemple.md).
+1. Ouvrir un script, `.md` ou `.txt` : bouton « Ouvrir un script… », `Ctrl+O`, ou glisser le fichier sur la fenêtre. Pas encore de script ? Voir [Écrire son premier script](#écrire-son-premier-script).
 2. Choisir le micro dans la liste en haut à gauche.
 3. `Espace` (ou « Suivre ma voix ») et lire.
 
@@ -74,15 +74,89 @@ Ensuite, plus besoin de connexion.
 | Recharger le script | `F5` |
 | Plein écran | `F11` (`Échap` pour sortir) |
 
+## Écrire son premier script
+
+Un script est un simple fichier texte. Le Bloc-notes de Windows suffit, et un texte sans aucun signe particulier se lit déjà très bien.
+
+Quelques signes permettent d'aller plus loin : un titre, une note qui reste cachée, la réplique d'une autre personne. Cette façon d'écrire s'appelle le Markdown : c'est pourquoi le nom de certains fichiers finit par `.md`. Rotulus ouvre les deux, `.txt` et `.md`.
+
+1. Au premier lancement, cliquer sur « Créer un script d'exemple… » et choisir où l'enregistrer. Si la fenêtre « Préparer le suivi à la voix » est devant, la fermer d'abord : un téléchargement commencé continue. Si un script est déjà ouvert : copier l'exemple ci-dessous dans le Bloc-notes, l'enregistrer, puis l'ouvrir avec « Ouvrir un script… ».
+2. Double-cliquer sur ce même fichier, dans son dossier : il s'ouvre dans le Bloc-notes. Placer les deux fenêtres côte à côte.
+3. Changer une phrase, puis enregistrer avec `Ctrl+S` : Rotulus se met à jour tout seul.
+
+Les signes se tapent au clavier, sans les boutons « Gras » ou « Titres » du Bloc-notes : ils font une mise en forme à lui, qui se perd dans un `.txt`.
+
+```text
+# Mon premier script
+
+Bonjour et bienvenue. Cette phrase se lit à voix haute.
+
+Un retour à la ligne change de paragraphe. Un mot entre doubles étoiles s'affiche en **gras**.
+
+%% Une note pour soi : elle n'apparaît jamais à l'écran. %%
+
+**[À L'ÉCRAN]** Titre de la vidéo
+
+# À deux voix
+
+**[CAMILLE]** _(avec le sourire)_ Cette réplique est lue par Camille.
+
+**[CAMILLE]** Son nom revient au début de chaque paragraphe.
+
+Et la lecture reprend ici, sans rien devant : ce texte est le vôtre.
+
+---
+
+Tout ce qui suit cette ligne de trois tirets reste masqué : sources, idées, brouillon.
+```
+
+![Le script d'exemple dans Rotulus : les signes ont disparu, le titre de la vidéo est encadré, la note est masquée](docs/captures/premier-script.png)
+
+| Pour… | Écrire |
+| --- | --- |
+| commencer un nouveau paragraphe | un retour à la ligne ; une ligne vide en plus ne change rien, mais le fichier se relit mieux |
+| donner un titre à une partie | `# Titre`, avec une espace après le `#` |
+| mettre un mot en gras | `**mot**`, deux étoiles de chaque côté |
+| noter une intention de jeu, affichée en petit | `_(avec le sourire)_` |
+| garder une note pour soi, masquée | `%% note %%` |
+| rappeler ce qui s'affiche dans la vidéo | `**[À L'ÉCRAN]** Titre de la vidéo` |
+| donner la parole à une autre personne | `**[CAMILLE]** Bonjour !` |
+
+### À plusieurs : « Noms des voix… »
+
+Quand une autre personne lit une partie du script, Rotulus met ses répliques à part et ne les attend pas.
+
+1. **Dans le script**, écrire son nom devant sa réplique, entre crochets et doubles étoiles : `**[CAMILLE]** Bonjour !` Le remettre après chaque retour à la ligne.
+2. **Ouvrir le script dans Rotulus.** Ce nom ne lui dit encore rien : la réplique s'affiche en petit et en gris.
+3. **Cliquer sur « Noms des voix… »**, puis sur « Ajouter « CAMILLE » ». Ses répliques passent en rose, en plus grand. Le nom est retenu pour tous les scripts suivants.
+
+| Avant : le nom est proposé | Après : les répliques ont leur place |
+| --- | --- |
+| ![Fenêtre « Autres voix » : le bouton « Ajouter « CAMILLE » » ; derrière, les répliques de Camille en petit et en gris](docs/captures/nom-propose.png) | ![Les répliques de Camille en rose, en plus grand, sous son nom](docs/captures/nom-ajoute.png) |
+
+`**[VOIX 2]**`, `**[VOIX 3]**`… sont reconnues sans rien ajouter. La case « Suivre aussi les autres voix » sert quand tout le monde parle dans le même micro : le texte attend alors aussi les répliques des autres.
+
+### En cas de surprise
+
+| Ce qui se passe | Pourquoi | Que faire |
+| --- | --- | --- |
+| La fin du script n'apparaît pas | Une ligne `---` masque tout ce qui la suit : c'est la place des sources et des brouillons | Séparer les parties par un titre, `# Titre` |
+| Le texte attend une réplique de l'autre personne | Un nom ne vaut que jusqu'au prochain retour à la ligne | Remettre `**[CAMILLE]**` au début de la ligne suivante |
+| Il attend toutes les répliques des autres | La case « Suivre aussi les autres voix » est cochée | La décocher |
+| Son propre texte s'affiche en gris ou en rose, et le suivi ne l'attend pas | Il commence par un nom, comme `**[CAMILLE]**` ou `**[VOIX 1]**` | Retirer ce nom : le texte de la personne au prompteur s'écrit sans rien devant |
+| `[CAMILLE]` s'affiche comme du texte à lire | Il manque les étoiles | Écrire `**[CAMILLE]**` |
+| Les étoiles et les `#` s'affichent à l'écran | Après un clic sur ses boutons de mise en forme, le Bloc-notes a enregistré en Markdown, et ajouté un `\` devant chaque signe | Retirer ces `\`. La fois suivante, choisir l'enregistrement en fichier texte |
+
 ## Scripts reconnus
 
-Rotulus lit les fichiers Markdown, y compris ceux d'Obsidian. Ce qui ne se dit pas est retiré ou affiché à part, et jamais attendu par le suivi.
+Le détail, pour les fichiers `.md` et `.txt`, y compris ceux d'Obsidian. Ce qui ne se dit pas est retiré ou affiché à part, et jamais attendu par le suivi.
 
 | Dans le script | À l'écran |
 | --- | --- |
-| propriétés (front matter), commentaires `%%…%%`, légendes `> [!…]`, tout ce qui suit la première ligne `---` ou un titre « Sources » | masqué |
-| `==surlignage==`, balises HTML | le texte seul, sans la marque |
-| `**[À L'ÉCRAN]** …` | encadré « À l'écran » |
+| commentaires `%%…%%`, encadrés d'Obsidian `> [!…]`, tout ce qui suit la première ligne `---` ou un titre `# Sources` | masqué |
+| propriétés d'Obsidian : le bloc entre deux lignes `---`, tout en haut du fichier | masqué, sans masquer la suite |
+| `==surlignage==`, balises HTML (`<mark>`), listes (`- ` ou `1. ` en début de ligne) | le texte seul, sans la marque |
+| `**[À L'ÉCRAN]** …`, avec ou sans accents et majuscules | encadré « À l'écran » |
 | `**[VOIX 2]** …`, `**[VOIX 3]** …`, ou un nom ajouté avec « Noms des voix… » (`**[CAMILLE]** …`) | réplique d'une autre voix ; la case « Suivre aussi les autres voix » la fait suivre quand même |
 | une autre étiquette, `**[MUSIQUE]** …` | note grisée |
 | `_(didascalie)_` | en petit |
@@ -117,7 +191,7 @@ Rotulus ne collecte rien et n'envoie rien. Le son du micro est traité sur l'ord
 
 ## Signaler un problème
 
-Les bugs et les idées sont les bienvenus dans les [issues](../../issues) du dépôt (un compte GitHub est nécessaire, et une issue est publique). Indiquer la version de Rotulus, la carte graphique et son pilote, et, si possible, joindre un petit script qui reproduit le problème.
+Les bugs et les idées sont les bienvenus sur la [page des signalements](../../issues) (« Issues ») : un compte GitHub est nécessaire, et un signalement est public. Indiquer la version de Rotulus (dans Paramètres › Applications), la carte graphique et son pilote, et, si possible, joindre un petit script qui reproduit le problème.
 
 Sans compte GitHub, ou pour un message privé : contact@vena.city.
 

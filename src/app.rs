@@ -172,18 +172,7 @@ impl App {
             Ok(doc) => {
                 let key = path.to_string_lossy().to_string();
                 let saved = self.settings.positions.get(&key).copied().unwrap_or(0);
-                let st = &doc.script.stats;
-                let mut hidden = Vec::new();
-                if st.comments > 0 {
-                    hidden.push(format!("{} commentaire{}", st.comments, if st.comments > 1 { "s" } else { "" }));
-                }
-                if st.callouts > 0 {
-                    hidden.push(format!("{} encadré{}", st.callouts, if st.callouts > 1 { "s" } else { "" }));
-                }
-                if st.sources_cut {
-                    hidden.push("les sources".into());
-                }
-                self.message = (!hidden.is_empty()).then(|| format!("Masqués : {}", hidden.join(", ")));
+                self.message = hidden(&doc.script.stats);
                 self.pos = saved.min(doc.script.words.len());
                 self.doc = Some(doc);
                 self.settings.last_file = Some(path.to_path_buf());
@@ -204,6 +193,7 @@ impl App {
         if modified.is_some() && modified != doc.modified {
             if let Ok(new) = load(&doc.path, &self.settings.voices) {
                 self.pos = self.pos.min(new.script.words.len());
+                self.message = hidden(&new.script.stats);
                 self.doc = Some(new);
                 self.pos = self.snap(self.pos, 1);
                 self.rebuild_tracker();
@@ -259,6 +249,10 @@ impl App {
                 ui.style_mut().override_font_id = Some(FontId::proportional(17.0));
                 ui.label("Un paragraphe qui commence par l'un de ces noms, comme **[NOM]**, est lu par une autre personne : il s'affiche à part et le suivi ne l'attend pas.");
                 ui.weak("« VOIX 2 », « VOIX 3 »… sont toujours reconnus. Les majuscules ne comptent pas.");
+                ui.label("Dans le script :");
+                ui.label("•  le nom se répète après chaque retour à la ligne de la réplique ;");
+                ui.label("•  il s'écrit avec ses crochets et ses étoiles, **[NOM]** ;");
+                ui.label("•  votre propre texte s'écrit sans nom, sinon le suivi ne l'attend pas.");
                 ui.separator();
                 for (i, name) in self.settings.voices.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -527,13 +521,35 @@ impl App {
     }
 
     fn pick_file(&mut self, ctx: &egui::Context) {
-        let mut dialog = rfd::FileDialog::new().add_filter("Script Markdown", &["md"]);
+        let mut dialog = rfd::FileDialog::new().add_filter("Scripts (.md, .txt)", &["md", "markdown", "txt"]);
         // Dossier du dernier script ; au premier lancement, celui que propose Windows.
         if let Some(dir) = self.settings.last_file.as_ref().and_then(|p| p.parent()).filter(|d| d.exists()) {
             dialog = dialog.set_directory(dir);
         }
         if let Some(path) = dialog.pick_file() {
             self.open(ctx, &path);
+        }
+    }
+
+    /// Enregistre le script d'exemple là où la personne le choisit, puis l'ouvre. Un `.txt` : un
+    /// double-clic l'ouvre dans le Bloc-notes, alors qu'un `.md` n'a souvent aucun logiciel attitré.
+    fn create_example(&mut self, ctx: &egui::Context) {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Enregistrer le script d'exemple")
+            .add_filter("Fichier texte (.txt)", &["txt"])
+            .add_filter("Markdown (.md)", &["md"])
+            .set_file_name("Mon premier script.txt");
+        if let Some(path) = dialog.save_file() {
+            self.write_example(ctx, &path);
+        }
+    }
+
+    fn write_example(&mut self, ctx: &egui::Context, path: &Path) {
+        // Fins de ligne de Windows, quelles que soient celles du dépôt.
+        let text = script::EXAMPLE.replace("\r\n", "\n").replace('\n', "\r\n");
+        match std::fs::write(path, text) {
+            Ok(()) => self.open(ctx, path),
+            Err(e) => self.message = Some(format!("Impossible d'enregistrer {} : {e}", path.display())),
         }
     }
 
@@ -902,6 +918,31 @@ impl App {
         Some((w.block, row))
     }
 
+    /// Aucun script ouvert : ouvrir, ou partir de l'exemple.
+    fn welcome(&mut self, ui: &mut Ui, full: Rect) {
+        let width = (full.width() - 40.0).min(620.0);
+        let top = (full.center().y - 130.0).max(full.top() + 16.0);
+        let area = Rect::from_min_max(Pos2::new(full.center().x - width / 2.0, top), Pos2::new(full.center().x + width / 2.0, full.bottom()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
+                let size = Vec2::new(300.0, 38.0);
+                let text = |s: &str| egui::RichText::new(s).size(17.0);
+                ui.label(egui::RichText::new("Glisser un script dans cette fenêtre, ou commencer ici").size(22.0).color(TEXT));
+                ui.add_space(4.0);
+                let open = egui::Button::new(text("Ouvrir un script… (Ctrl + O)").strong()).fill(Color32::from_rgb(0x1d, 0x48, 0x94));
+                if ui.add_sized(size, open).clicked() {
+                    self.pick_file(ui.ctx());
+                }
+                if ui.add_sized(size, egui::Button::new(text("Créer un script d'exemple…"))).clicked() {
+                    self.create_example(ui.ctx());
+                }
+                ui.add_space(4.0);
+                ui.label(text("Un script est un simple fichier texte (.txt ou .md), écrit avec le Bloc-notes ou un autre logiciel. L'exemple montre les signes que Rotulus reconnaît, et se modifie comme n'importe quel texte.").color(NOTE));
+            });
+        });
+    }
+
     fn reader(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
         let response = ui.interact(full, ui.scope_id().with("lecture"), Sense::click());
@@ -909,13 +950,7 @@ impl App {
         painter.rect_filled(full, 0.0, BG);
 
         if self.doc.is_none() {
-            painter.text(
-                full.center(),
-                Align2::CENTER_CENTER,
-                "Ouvrir un script (Ctrl + O), ou glisser un fichier .md dans la fenêtre",
-                FontId::proportional(22.0),
-                NOTE,
-            );
+            self.welcome(ui, full);
             return;
         }
 
@@ -1123,9 +1158,27 @@ impl eframe::App for App {
 }
 
 fn load(path: &Path, voices: &[String]) -> std::io::Result<Doc> {
-    let src = std::fs::read_to_string(path)?;
+    let src = script::read(path)?;
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     Ok(Doc { path: path.to_path_buf(), script: script::parse(&src, voices), modified })
+}
+
+/// Ce que le tri du script a retiré, pour la barre du bas.
+fn hidden(st: &script::Stats) -> Option<String> {
+    let mut parts = Vec::new();
+    if st.comments > 0 {
+        parts.push(format!("{} commentaire{}", st.comments, if st.comments > 1 { "s" } else { "" }));
+    }
+    if st.callouts > 0 {
+        parts.push(format!("{} encadré{}", st.callouts, if st.callouts > 1 { "s" } else { "" }));
+    }
+    if st.rest_cut {
+        parts.push("tout ce qui suit la ligne « --- »".into());
+    } else if st.sources_cut {
+        parts.push("les sources".into());
+    }
+    let word = if parts.len() == 1 && st.rest_cut { "Masqué" } else { "Masqués" };
+    (!parts.is_empty()).then(|| format!("{word} : {}", parts.join(", ")))
 }
 
 /// Ligne d'une mise en page qui contient le caractère `ch` : (rang, fin de la ligne).
