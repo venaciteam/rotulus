@@ -9,6 +9,10 @@
   Windows, en français, sans connexion
 </p>
 
+<p align="center">
+  <a href="https://rotulus.vena.city"><strong>rotulus.vena.city</strong></a>
+</p>
+
 Le texte défile tout seul au rythme de la lecture, revient en arrière quand une phrase est reprise et saute les passages qui ne se lisent pas. La reconnaissance vocale tourne entièrement sur l'ordinateur, sur la carte graphique : aucun son ne sort de la machine.
 
 *Rotulus* : en latin, le rouleau de parchemin déroulé de haut en bas pour la lecture, ancêtre du mot « rôle ».
