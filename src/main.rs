@@ -63,7 +63,7 @@ fn main() -> eframe::Result {
 }
 
 fn analyse(path: &str) {
-    let src = match std::fs::read_to_string(path) {
+    let src = match script::read(path.as_ref()) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{path} : {e}");
@@ -141,7 +141,7 @@ fn preparer() {
 }
 
 fn essai_suivi(script_path: &str, audio: &str, secs: Option<f64>) -> anyhow::Result<()> {
-    let s = script::parse(&std::fs::read_to_string(script_path)?, &[]);
+    let s = script::parse(&script::read(script_path.as_ref())?, &[]);
     let words = s.words.clone();
     let mut tracker = tracker::Tracker::new(&s, |i| !words[i].other);
     let t0 = std::time::Instant::now();
