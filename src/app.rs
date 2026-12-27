@@ -2,6 +2,7 @@
 
 use crate::asr;
 use crate::deps;
+use crate::glide::{self, Glide};
 use crate::maj::Maj;
 use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
@@ -12,6 +13,8 @@ use eframe::egui::{
     self, Align2, CentralPanel, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
     FontId, Frame, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
     ViewportCommand,
+    emath::GuiRounding as _,
+    epaint::{Mesh, RectShape, Vertex},
     text::{LayoutJob, TextFormat},
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +40,11 @@ const LINE_LEAD: usize = 2;
 /// Force du grisé : texte déjà lu, texte à venir.
 const READ_FADE: f32 = 0.6;
 const AHEAD_FADE: f32 = 0.2;
+/// Hauteur d'une ligne, en part de la taille des lettres.
+const LINE_HEIGHT: f32 = 1.32;
+/// Plus grand déplacement montré, en hauteurs de fenêtre : au-delà (changement de partie), le
+/// texte défilerait trop vite pour l'œil.
+const MAX_REACH: f32 = 1.5;
 const MARKER: Color32 = Color32::from_rgb(0x3a, 0x7b, 0xff);
 
 const DEFAULT_FONT: f32 = 46.0;
@@ -99,6 +107,20 @@ pub struct App {
     scroll: f32,
     /// Défilement libre à la molette, jusqu'au prochain recalage.
     free_scroll: Option<f32>,
+    /// Vitesse du défilement libre : le retour à la ligne de lecture repart de là.
+    free_speed: Option<f32>,
+    /// Mouvement du texte vers la ligne en cours.
+    glide: Glide,
+    /// Mouvement du bandeau dans le texte : le même que `glide` pendant la lecture, le bandeau
+    /// reste donc immobile à l'écran et c'est le texte qui passe dessous.
+    band: Glide,
+    /// Changement de hauteur du bandeau, quand les lignes n'ont pas la même.
+    band_height: Glide,
+    /// Place et hauteur de la ligne en cours à l'image précédente.
+    last_line: (f32, f32),
+    /// Mise en page de l'image précédente. Quand elle change (fenêtre, taille des lettres,
+    /// script), le texte reprend sa place sans mouvement.
+    last_page: Option<[f32; 5]>,
     message: Option<String>,
     last_check: f64,
     fullscreen: bool,
@@ -139,6 +161,12 @@ impl App {
             pos: 0,
             scroll: 0.0,
             free_scroll: None,
+            free_speed: None,
+            glide: Glide::default(),
+            band: Glide::default(),
+            band_height: Glide::default(),
+            last_line: (0.0, 0.0),
+            last_page: None,
             message: None,
             last_check: 0.0,
             fullscreen: false,
@@ -177,6 +205,7 @@ impl App {
                 self.doc = Some(doc);
                 self.settings.last_file = Some(path.to_path_buf());
                 self.free_scroll = None;
+                self.last_page = None;
                 self.pos = self.snap(self.pos, 1);
                 self.rebuild_tracker();
                 let name = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -823,12 +852,12 @@ impl App {
     }
 
     /// Met en page tout le script (les mises en page sont mises en cache par egui).
-    /// `cur_block` : bloc de la ligne en cours (avant lui : lu, après : à venir).
-    fn layout(&self, ui: &Ui, width: f32, cur_block: usize) -> (Vec<Placed>, f32) {
+    fn layout(&self, ui: &Ui, width: f32) -> (Vec<Placed>, f32) {
         let Some(doc) = &self.doc else { return (Vec::new(), 0.0) };
         let s = &doc.script;
         let base = self.settings.font_size;
         let painter = ui.painter();
+        let ppp = ui.pixels_per_point();
 
         let mut placed = Vec::with_capacity(s.blocks.len());
         let mut y = 0.0;
@@ -860,9 +889,6 @@ impl App {
             }
             let wrap = (width - indent - 2.0 * pad).max(50.0);
 
-            // Les titres ne se lisent pas à voix haute : jamais grisés.
-            let read_all = bi < cur_block && !matches!(block.kind, Kind::Heading(_));
-            let ahead_all = bi > cur_block;
             let mut job = LayoutJob { wrap: egui::text::TextWrapping::wrap_at_width(wrap), ..Default::default() };
             job.halign = egui::Align::LEFT;
             for sp in &block.spans {
@@ -872,27 +898,21 @@ impl App {
                     (false, true) => "i",
                     _ => "r",
                 };
-                let (sz, base_color) = if sp.dida { (size * 0.62, DIDA) } else { (size, color) };
-                let color = if read_all {
-                    fade(base_color, READ_FADE)
-                } else if ahead_all {
-                    fade(base_color, AHEAD_FADE)
-                } else {
-                    base_color
-                };
+                let (sz, color) = if sp.dida { (size * 0.62, DIDA) } else { (size, color) };
                 job.append(
                     &sp.text,
                     0.0,
                     TextFormat {
                         font_id: FontId::new(sz, FontFamily::Name(fam.into())),
                         color,
-                        line_height: Some(sz * 1.32),
+                        line_height: Some(sz * LINE_HEIGHT),
                         ..Default::default()
                     },
                 );
             }
             let galley = painter.layout_job(job);
-            let origin = Vec2::new(indent + pad, y);
+            // Sur les pixels de l'écran : le texte est net dès qu'il est posé.
+            let origin = Vec2::new(indent + pad, y).round_to_pixels(ppp);
             y += galley.size().y + pad;
             let area = Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(width, y));
             placed.push(Placed { galley, origin, area });
@@ -954,115 +974,142 @@ impl App {
             return;
         }
 
+        let ppp = ui.pixels_per_point();
         let base = self.settings.font_size;
-        let width = (full.width() * self.settings.column).min(full.width() - 2.0 * base).max(200.0);
-        let left = full.center().x - width / 2.0;
-        let pos_block = self.doc.as_ref().unwrap().script.words.get(self.pos).map(|w| w.block);
-        let (mut placed, mut total) = self.layout(ui, width, pos_block.unwrap_or(usize::MAX));
-        let line = self.reading_row(&placed);
-        if let Some((b, _)) = line {
-            if Some(b) != pos_block {
-                (placed, total) = self.layout(ui, width, b);
+        let width = (full.width() * self.settings.column).min(full.width() - 2.0 * base).max(200.0).round_to_pixels(ppp);
+        let left = (full.center().x - width / 2.0).round_to_pixels(ppp);
+        let (placed, total) = self.layout(ui, width);
+
+        // Position voulue : la ligne en cours sur la ligne de lecture, sur les pixels de l'écran.
+        let line_y = full.height() * self.settings.reading_line;
+        let sharp = |scroll: f32| full.top() - (full.top() - scroll).round_to_pixels(ppp);
+        let (target, height) = match self.reading_row(&placed) {
+            Some((b, ri)) => {
+                let p = &placed[b];
+                let row = p.galley.rows[ri].rect();
+                (sharp(p.origin.y + row.center().y - line_y), row.height())
+            }
+            None => (sharp(total - line_y + base), 0.0),
+        };
+
+        // Changement de ligne : le texte et le bandeau partent ensemble.
+        let reach = MAX_REACH * full.height();
+        let page = Some([width, base, line_y, total, ppp]);
+        let same_page = std::mem::replace(&mut self.last_page, page) == page;
+        let last = std::mem::replace(&mut self.last_line, (target, height));
+        let free_speed = self.free_speed.take();
+        let delta = last.0 - target;
+        if same_page && last != (target, height) {
+            let time = glide::time(self.band.gap() + delta, base * LINE_HEIGHT);
+            shift(&mut self.band, delta, time, reach);
+            self.band_height.push(last.1 - height, time);
+            if free_speed.is_none() {
+                shift(&mut self.glide, delta, time, reach);
             }
         }
 
-        // Position voulue : la ligne en cours sur la ligne de lecture.
-        let line_y = full.height() * self.settings.reading_line;
-        let target = match line {
-            Some((b, ri)) => {
-                let p = &placed[b];
-                p.origin.y + p.galley.rows[ri].rect().center().y - line_y
-            }
-            None => total - line_y + base,
-        };
-
         // Molette : regarder ailleurs sans perdre sa place.
         let (wheel, zoom, dt) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.stable_dt));
+        // Une image en retard ralentit le mouvement au lieu de le faire sauter.
+        let dt = dt.min(1.0 / 30.0);
         if zoom != 1.0 {
             self.zoom(zoom);
         } else if wheel != 0.0 && response.hovered() {
             let from = self.free_scroll.unwrap_or(self.scroll);
             self.free_scroll = Some((from - wheel).clamp(-line_y, total));
         }
-        let goal = self.free_scroll.unwrap_or(target);
-        let t = 1.0 - (-dt.min(0.1) * 10.0).exp();
-        self.scroll += (goal - self.scroll) * t;
-        if (goal - self.scroll).abs() > 0.5 {
-            ui.ctx().request_repaint();
+        self.band.advance(dt);
+        self.band_height.advance(dt);
+        if let Some(goal) = self.free_scroll.map(sharp) {
+            self.glide.stop();
+            let step = (goal - self.scroll) * (1.0 - (-dt * 10.0).exp());
+            self.free_speed = Some(if dt > 0.0 { step / dt } else { 0.0 });
+            self.scroll = if (goal - self.scroll).abs() > 0.1 { self.scroll + step } else { goal };
+            if self.scroll != goal {
+                ui.ctx().request_repaint();
+            }
         } else {
-            self.scroll = goal;
+            if let Some(speed) = free_speed.filter(|_| same_page) {
+                // Fin du défilement libre : retour à la ligne de lecture.
+                let gap = self.scroll - target;
+                let speed = if gap.abs() > reach { 0.0 } else { speed };
+                self.glide.start(gap.clamp(-reach, reach), speed, glide::time(gap, base * LINE_HEIGHT));
+            }
+            self.glide.advance(dt);
+            self.scroll = target + self.glide.gap();
+        }
+        if self.glide.moving() || self.band.moving() || self.band_height.moving() {
+            ui.ctx().request_repaint();
         }
 
         let offset = Vec2::new(left, full.top() - self.scroll);
         let doc = self.doc.as_ref().unwrap();
         let view = full.translate(-offset);
         let blocks = &doc.script.blocks;
-        let cur_block = line.map_or(blocks.len(), |l| l.0);
         // Bandeau de la ligne en cours, sur toute la largeur de la colonne.
-        if let Some((b, ri)) = line {
-            let p = &placed[b];
-            let r = p.galley.rows[ri].rect().translate(p.origin + offset);
-            let band = Rect::from_min_max(
-                Pos2::new(left - base * 0.35, r.min.y - base * 0.06),
-                Pos2::new(left + width + base * 0.35, r.max.y + base * 0.06),
-            );
-            painter.rect_filled(band, CornerRadius::same((base * 0.18) as u8), LINE_BG);
+        let height = height + self.band_height.gap();
+        let middle = target + line_y + self.band.gap();
+        if height > 0.5 {
+            // Écart à la ligne de lecture : nul pendant la lecture, le bandeau ne tremble pas.
+            let y = full.top() + line_y + (target - self.scroll + self.band.gap());
+            let band = Rect::from_x_y_ranges(left - base * 0.35..=left + width + base * 0.35, y - height * 0.545..=y + height * 0.545);
+            painter.add(RectShape::filled(band, CornerRadius::same((base * 0.18) as u8), LINE_BG).with_round_to_pixels(false));
         }
+        let mut ink = Ink::new(ui.ctx());
         for (bi, p) in placed.iter().enumerate() {
             if p.area.max.y < view.min.y || p.area.min.y > view.max.y {
                 continue;
             }
-            let read = bi < cur_block;
             let area = p.area.translate(offset);
+            // Encarts et répliques : grisés à mesure que le bandeau les quitte.
+            let left_behind = ((middle - height / 2.0 - p.area.max.y) / height.max(1.0) + 1.0).clamp(0.0, 1.0);
+            let faded = READ_FADE * left_behind;
+            let label = |text: String, color: Color32| {
+                painter.layout_no_wrap(text, FontId::new(base * 0.3, FontFamily::Name("b".into())), color)
+            };
             match &blocks[bi].kind {
                 Kind::Screen => {
-                    let c = if read { dim(SCREEN) } else { SCREEN };
-                    painter.rect(
+                    let c = fade(SCREEN, faded);
+                    let frame = RectShape::new(
                         area,
                         CornerRadius::same((base * 0.2) as u8),
                         c.gamma_multiply(0.08),
                         Stroke::new(1.5, c.gamma_multiply(0.5)),
                         StrokeKind::Inside,
                     );
-                    painter.text(
-                        area.min + Vec2::new(base * 0.35, base * 0.3),
-                        Align2::LEFT_TOP,
-                        "À L’ÉCRAN",
-                        FontId::new(base * 0.3, FontFamily::Name("b".into())),
-                        c,
-                    );
+                    painter.add(frame.with_round_to_pixels(false));
+                    let at = (p.area.min.to_vec2() + Vec2::new(base * 0.35, base * 0.3)).round_to_pixels(ppp);
+                    ink.text(&label("À L’ÉCRAN".into(), SCREEN), at + offset, 1.0 - faded);
                 }
                 Kind::Voice(v) | Kind::Note(v) => {
-                    let base_c = if matches!(blocks[bi].kind, Kind::Voice(_)) { VOICE } else { NOTE };
-                    let c = if read { dim(base_c) } else { base_c };
-                    painter.line_segment(
-                        [area.left_top() + Vec2::new(base * 0.2, base * 0.1), area.left_bottom() + Vec2::new(base * 0.2, 0.0)],
-                        Stroke::new(3.0, c.gamma_multiply(0.7)),
+                    let color = if matches!(blocks[bi].kind, Kind::Voice(_)) { VOICE } else { NOTE };
+                    let c = fade(color, faded);
+                    let bar = Rect::from_min_max(
+                        area.left_top() + Vec2::new(base * 0.2 - 1.5, base * 0.1),
+                        area.left_bottom() + Vec2::new(base * 0.2 + 1.5, 0.0),
                     );
-                    painter.text(
-                        area.min + Vec2::new(base * 0.7, base * 0.05),
-                        Align2::LEFT_TOP,
-                        v.to_uppercase(),
-                        FontId::new(base * 0.3, FontFamily::Name("b".into())),
-                        c,
-                    );
+                    painter.add(RectShape::filled(bar, CornerRadius::ZERO, c.gamma_multiply(0.7)).with_round_to_pixels(false));
+                    let at = (p.area.min.to_vec2() + Vec2::new(base * 0.7, base * 0.05)).round_to_pixels(ppp);
+                    ink.text(&label(v.to_uppercase(), color), at + offset, 1.0 - faded);
                 }
                 _ => {}
             }
-            painter.galley((p.origin + offset).to_pos2(), p.galley.clone(), TEXT);
-            // Bloc de la ligne en cours : lignes déjà lues grisées, suivantes adoucies.
-            if let Some((_, ri)) = line.filter(|l| l.0 == bi) {
-                for (k, row) in p.galley.rows.iter().enumerate() {
-                    if k == ri {
-                        continue;
-                    }
-                    let a = if k < ri { READ_FADE } else { AHEAD_FADE };
-                    let r = row.rect().translate(p.origin + offset);
-                    let r = Rect::from_min_max(Pos2::new(r.min.x - 2.0, r.min.y), Pos2::new(left + width, r.max.y));
-                    painter.rect_filled(r, 0.0, BG.gamma_multiply(a));
+            // Les titres ne se lisent pas à voix haute : jamais grisés.
+            let read = if matches!(blocks[bi].kind, Kind::Heading(_)) { 0.0 } else { READ_FADE };
+            for row in &p.galley.rows {
+                let place = row.rect().translate(p.origin);
+                if place.max.y < view.min.y || place.min.y > view.max.y {
+                    continue;
                 }
+                // Chaque ligne s'éclaire et se grise selon la part que le bandeau en couvre.
+                let covered = (place.max.y.min(middle + height / 2.0) - place.min.y.max(middle - height / 2.0)).max(0.0);
+                let lit = (covered / place.height().min(height).max(1.0)).min(1.0);
+                let lit = lit * lit * (3.0 - 2.0 * lit);
+                let faded = if place.center().y < middle { read } else { AHEAD_FADE };
+                ink.row(row, p.origin + offset, 1.0 - faded * (1.0 - lit));
             }
         }
+        painter.add(ink.mesh);
 
         // Repère de la ligne de lecture.
         let my = full.top() + line_y;
@@ -1131,9 +1178,10 @@ impl eframe::App for App {
                 ui.add_space(2.0);
             });
         }
-        CentralPanel::no_frame().frame(Frame::NONE.fill(BG)).show(ui, |ui| self.reader(ui));
+        // Avant le texte : une lettre nouvelle peut agrandir l'image des polices, dont `Ink` lit la taille.
         self.setup_window(&ctx);
         self.voices_window(&ctx);
+        CentralPanel::no_frame().frame(Frame::NONE.fill(BG)).show(ui, |ui| self.reader(ui));
 
         // Recalage à la main (clavier, clic) : le suivi repart de là.
         if self.pos != self.tracker_pos {
@@ -1202,8 +1250,83 @@ fn fade(c: Color32, f: f32) -> Color32 {
     Color32::from_rgb(mix(r, br), mix(g, bg), mix(b, bb))
 }
 
-fn dim(c: Color32) -> Color32 {
-    fade(c, READ_FADE)
+/// Décale un mouvement, sans montrer plus de `reach`.
+fn shift(glide: &mut Glide, delta: f32, time: f32, reach: f32) {
+    let gap = glide.gap() + delta;
+    if gap.abs() > reach {
+        glide.start(reach.copysign(gap), 0.0, time);
+    } else {
+        glide.push(delta, time);
+    }
+}
+
+/// Texte posé à sa place exacte. egui l'arrondit au pixel : un mouvement lent avancerait par crans.
+struct Ink {
+    mesh: Mesh,
+    /// Taille d'un pixel de l'image des polices.
+    texel: Vec2,
+    /// Un demi-pixel de l'écran.
+    half: f32,
+}
+
+impl Ink {
+    fn new(ctx: &egui::Context) -> Self {
+        let [w, h] = ctx.fonts(|f| f.font_image_size());
+        Self {
+            mesh: Mesh::default(),
+            texel: Vec2::new(1.0 / w as f32, 1.0 / h as f32),
+            half: 0.5 / ctx.pixels_per_point(),
+        }
+    }
+
+    fn text(&mut self, galley: &egui::Galley, at: Vec2, opacity: f32) {
+        for row in &galley.rows {
+            self.row(row, at, opacity);
+        }
+    }
+
+    /// Ajoute une ligne de texte, plus ou moins fondue dans le décor.
+    fn row(&mut self, row: &egui::epaint::text::PlacedRow, at: Vec2, opacity: f32) {
+        let at = at + row.pos.to_vec2();
+        let first = self.mesh.vertices.len();
+        let source = &row.visuals.mesh;
+        self.mesh.indices.extend(source.indices.iter().map(|i| i + first as u32));
+        self.mesh.vertices.extend(source.vertices.iter().map(|v| Vertex {
+            pos: v.pos + at,
+            uv: (v.uv.to_vec2() * self.texel).to_pos2(),
+            color: v.color.gamma_multiply(opacity),
+        }));
+        // Entre deux pixels, le bord d'une lettre déborde d'un demi-pixel en haut et en bas.
+        // Quatre coins par lettre : les deux du haut, puis les deux du bas.
+        let (half, texel) = (self.half, 0.5 * self.texel.y);
+        let letters = row.visuals.glyph_vertex_range.clone();
+        for corner in (first + letters.start..first + letters.end).step_by(4) {
+            for v in &mut self.mesh.vertices[corner + 2..corner + 4] {
+                v.pos.y += half;
+                v.uv.y += texel;
+            }
+            if self.mesh.vertices[corner].uv.y > texel {
+                for v in &mut self.mesh.vertices[corner..corner + 2] {
+                    v.pos.y -= half;
+                    v.uv.y -= texel;
+                }
+                continue;
+            }
+            // Lettre collée au bord de l'image des polices : au-delà, la carte graphique répéterait
+            // sa première rangée de pixels. Son bord est fondu à part, par la couleur.
+            let strip = self.mesh.vertices.len() as u32;
+            for i in corner..corner + 2 {
+                let mut inside = self.mesh.vertices[i];
+                let top = inside.pos.y;
+                inside.pos.y = top + half;
+                inside.uv.y += texel;
+                let outside = Vertex { pos: Pos2::new(inside.pos.x, top - half), color: Color32::TRANSPARENT, ..inside };
+                self.mesh.vertices[i] = inside;
+                self.mesh.vertices.extend([outside, inside]);
+            }
+            self.mesh.indices.extend([0, 1, 2, 2, 1, 3].map(|i| strip + i));
+        }
+    }
 }
 
 /// Polices : Segoe UI de Windows (normal, gras, italique), avec repli sur

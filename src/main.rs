@@ -4,6 +4,7 @@ mod app;
 mod asr;
 mod deps;
 mod ecrans;
+mod glide;
 mod maj;
 mod numbers;
 mod script;
