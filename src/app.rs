@@ -1297,12 +1297,34 @@ impl Ink {
             color: v.color.gamma_multiply(opacity),
         }));
         // Entre deux pixels, le bord d'une lettre déborde d'un demi-pixel en haut et en bas.
+        // Quatre coins par lettre : les deux du haut, puis les deux du bas.
+        let (half, texel) = (self.half, 0.5 * self.texel.y);
         let letters = row.visuals.glyph_vertex_range.clone();
-        for corners in self.mesh.vertices[first + letters.start..first + letters.end].chunks_exact_mut(4) {
-            for (corner, side) in corners.iter_mut().zip([-1.0, -1.0, 1.0, 1.0]) {
-                corner.pos.y += side * self.half;
-                corner.uv.y += side * 0.5 * self.texel.y;
+        for corner in (first + letters.start..first + letters.end).step_by(4) {
+            for v in &mut self.mesh.vertices[corner + 2..corner + 4] {
+                v.pos.y += half;
+                v.uv.y += texel;
             }
+            if self.mesh.vertices[corner].uv.y > texel {
+                for v in &mut self.mesh.vertices[corner..corner + 2] {
+                    v.pos.y -= half;
+                    v.uv.y -= texel;
+                }
+                continue;
+            }
+            // Lettre collée au bord de l'image des polices : au-delà, la carte graphique répéterait
+            // sa première rangée de pixels. Son bord est fondu à part, par la couleur.
+            let strip = self.mesh.vertices.len() as u32;
+            for i in corner..corner + 2 {
+                let mut inside = self.mesh.vertices[i];
+                let top = inside.pos.y;
+                inside.pos.y = top + half;
+                inside.uv.y += texel;
+                let outside = Vertex { pos: Pos2::new(inside.pos.x, top - half), color: Color32::TRANSPARENT, ..inside };
+                self.mesh.vertices[i] = inside;
+                self.mesh.vertices.extend([outside, inside]);
+            }
+            self.mesh.indices.extend([0, 1, 2, 2, 1, 3].map(|i| strip + i));
         }
     }
 }
