@@ -83,6 +83,7 @@ mod imp {
             }
             _ => {}
         }
+        let msg = crate::clavier::message(hwnd, msg, wparam, lparam);
         suivante(hwnd, msg, wparam, lparam)
     }
 }

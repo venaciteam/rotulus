@@ -357,7 +357,7 @@ impl App {
     /// Démarre ou met en pause le suivi à la voix.
     fn toggle_following(&mut self, ctx: &egui::Context) {
         if self.following {
-            self.following = false;
+            self.pause();
             return;
         }
         if !self.deps.ready() {
@@ -366,8 +366,10 @@ impl App {
         }
         self.following = true;
         if self.listener.is_none() {
-            self.start_listener(ctx);
+            let ctx = ctx.clone();
+            self.listener = Some(asr::start(move || ctx.request_repaint()));
         }
+        self.listen();
         if let Some(t) = &mut self.tracker {
             t.set_word(self.pos);
         }
@@ -495,13 +497,23 @@ impl App {
         }
     }
 
-    fn start_listener(&mut self, ctx: &egui::Context) {
-        let ctx = ctx.clone();
-        self.asr_status = "Démarrage de l'écoute…".into();
-        self.listener = Some(asr::listen(self.settings.mic.clone(), move || ctx.request_repaint()));
+    /// Ouvre le micro choisi.
+    fn listen(&mut self) {
+        if let Some(l) = &self.listener {
+            self.asr_status = "Démarrage de l'écoute…".into();
+            l.listen(self.settings.mic.clone());
+        }
     }
 
-    /// Mots reconnus depuis la dernière image.
+    /// Arrête le suivi et ferme le micro. Le modèle reste chargé, pour reprendre sans attendre.
+    fn pause(&mut self) {
+        self.following = false;
+        self.heard.clear();
+        if let Some(l) = &self.listener {
+            l.pause();
+        }
+    }
+
     fn poll_asr(&mut self) {
         let Some(l) = &self.listener else { return };
         let mut words = Vec::new();
@@ -511,6 +523,11 @@ impl App {
                 asr::Event::Status(m) => self.asr_status = m,
                 asr::Event::Ready(m) => self.asr_status = format!("À l'écoute : {m}"),
                 asr::Event::Word(w) => words.push(w),
+                asr::Event::Paused => self.asr_status = "En pause, micro fermé".into(),
+                asr::Event::Mic(e) => {
+                    self.asr_status = format!("Micro indisponible : {e}");
+                    self.following = false;
+                }
                 asr::Event::Error(e) => {
                     self.asr_status = format!("Écoute arrêtée : {e}");
                     failed = true;
@@ -521,13 +538,14 @@ impl App {
             self.listener = None;
             self.following = false;
         }
+        // Derniers mots d'avant la pause : trop tard.
+        if !self.following {
+            return;
+        }
         for w in words {
             self.heard.push_back(w.clone());
             if self.heard.len() > 8 {
                 self.heard.pop_front();
-            }
-            if !self.following {
-                continue;
             }
             if let Some(t) = &mut self.tracker {
                 t.hear(&w);
@@ -756,13 +774,14 @@ impl App {
             if let Some(c) = chosen {
                 if c != self.settings.mic {
                     self.settings.mic = c;
-                    if self.listener.is_some() {
-                        self.start_listener(ui.ctx());
+                    if self.following {
+                        self.listen();
                     }
                 }
             }
+            // Vide en pause, mais toujours là : la barre ne se décale pas.
             if let Some(l) = &self.listener {
-                let level = l.level.lock().map(|v| *v).unwrap_or(0.0);
+                let level = if self.following { l.level.lock().map(|v| *v).unwrap_or(0.0) } else { 0.0 };
                 let (r, _) = ui.allocate_exact_size(Vec2::new(60.0, 10.0), Sense::hover());
                 ui.painter().rect_filled(r, 3.0, Color32::from_gray(40));
                 let mut f = r;
@@ -1190,7 +1209,7 @@ impl eframe::App for App {
             }
             self.tracker_pos = self.pos;
         }
-        if self.listener.is_some() {
+        if self.following {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
