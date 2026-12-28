@@ -26,6 +26,8 @@ pub fn message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> u32 {
         unsafe {
             if GetFocus() != hwnd {
                 SetFocus(hwnd);
+                // Rare et jamais vu en direct : la trace sert à le reconnaître dans un signalement.
+                crate::asr::log("Clavier repris : la fenêtre était active sans l'avoir");
             }
         }
     }
