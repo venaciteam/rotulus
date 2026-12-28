@@ -7,6 +7,11 @@ mod clavier;
 mod deps;
 mod ecrans;
 mod glide;
+#[cfg(target_os = "macos")]
+mod leger;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg_attr(target_os = "macos", path = "maj_mac.rs")]
 mod maj;
 mod numbers;
 mod script;
@@ -17,6 +22,7 @@ use std::path::PathBuf;
 fn main() -> eframe::Result {
     // Installation, mise à jour et désinstallation par Velopack : sort tout de suite
     // quand le programme est lancé par l'installateur (sans effet sinon).
+    #[cfg(not(target_os = "macos"))]
     velopack::VelopackApp::build().run();
     deps::activate();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,9 +55,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Rotulus")
             .with_inner_size([1280.0, 800.0])
-            .with_icon(std::sync::Arc::new(
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo/rotulus-256.png")).unwrap_or_default(),
-            ))
+            .with_icon(icone())
             .with_min_inner_size([480.0, 320.0]),
         ..Default::default()
     };
@@ -63,6 +67,14 @@ fn main() -> eframe::Result {
             Ok(Box::new(app::App::new(cc, file)))
         }),
     )
+}
+
+/// Icône de la fenêtre. Sur Mac, rien : le Dock montre celle de l'application, dessinée pour lui.
+fn icone() -> eframe::egui::IconData {
+    if cfg!(target_os = "macos") {
+        return Default::default();
+    }
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo/rotulus-256.png")).unwrap_or_default()
 }
 
 fn analyse(path: &str) {
@@ -114,6 +126,7 @@ fn preparer() {
     println!(
         "Carte : {} · à télécharger : NVIDIA {} , modèle {}",
         match &st.gpu {
+            deps::Gpu::Ok if cfg!(target_os = "macos") => "puce graphique du Mac".to_string(),
             deps::Gpu::Ok => "NVIDIA, pilote à jour".to_string(),
             deps::Gpu::NoNvidia => "pas de carte NVIDIA".to_string(),
             deps::Gpu::OldDriver(v) => format!("pilote trop ancien (CUDA {}.{})", v / 1000, v % 1000 / 10),
@@ -155,7 +168,7 @@ fn essai_suivi(script_path: &str, audio: &str, secs: Option<f64>) -> anyhow::Res
     })?;
     println!("Modèle prêt en {:.1} s ({})", t0.elapsed().as_secs_f64(), model.device_name());
     let t1 = std::time::Instant::now();
-    let heard = model.transcribe_file(audio, secs)?;
+    let (heard, mut steps) = model.transcribe_file(audio, secs)?;
     let dur = heard.last().map_or(0.0, |h| h.0);
     println!(
         "{} mots reconnus sur {:.0} s d'audio en {:.1} s",
@@ -163,6 +176,21 @@ fn essai_suivi(script_path: &str, audio: &str, secs: Option<f64>) -> anyhow::Res
         dur,
         t1.elapsed().as_secs_f64()
     );
+    // Au-delà de 80 ms par pas, le direct ne tient plus.
+    let late = steps.iter().filter(|&&s| s > 80.0).count();
+    steps.sort_by(f64::total_cmp);
+    if let Some(&worst) = steps.last() {
+        let at = |q: f64| steps[((steps.len() - 1) as f64 * q) as usize];
+        println!(
+            "Calcul par pas de 80 ms : médiane {:.1} ms, 95 % sous {:.1} ms, pire {worst:.1} ms, {late} sur {} en retard",
+            at(0.5),
+            at(0.95),
+            steps.len()
+        );
+    }
+    if std::env::var_os("ROTULUS_MOTS").is_some() {
+        println!("{}", heard.iter().map(|h| h.1.as_str()).collect::<Vec<_>>().join(" "));
+    }
     let ctx = |p: usize| -> String {
         let lo = p.saturating_sub(3);
         let hi = (p + 4).min(words.len());

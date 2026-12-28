@@ -2,7 +2,7 @@
 name = "rotulus"
 version = "0.1.7"
 edition = "2024"
-description = "Prompteur pour Windows qui suit la voix"
+description = "Prompteur qui suit la voix, pour Windows et Mac"
 # Avec une permission additionnelle pour les bibliothèques CUDA de NVIDIA (EXCEPTION.md).
 license = "GPL-3.0-or-later"
 repository = "https://github.com/venaciteam/rotulus"
@@ -25,17 +25,35 @@ rfd = "0.18"
 sentencepiece = "0.11"
 serde = { version = "1.0.229", features = ["derive"] }
 sha2 = "0.10"
-velopack = "1.2"
 serde_json = "1.0.154"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 raw-window-handle = "0.6"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 zip = { version = "7", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# Mise à jour de la version Windows (src/maj.rs) ; le Mac a la sienne (src/maj_mac.rs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+velopack = "1.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Reconnaissance vocale sur la puce graphique du Mac.
+candle = { version = "0.9", package = "candle-core", features = ["metal"] }
+candle-nn = { version = "0.9", features = ["metal"] }
+moshi = { version = "0.6.4", features = ["metal"] }
+block2 = "0.6"
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSObjCRuntime", "NSProcessInfo", "NSString"] }
 
 [build-dependencies]
 embed-resource = "3.0"
 
 [features]
 default = ["cuda"]
-# Reconnaissance vocale sur la carte graphique NVIDIA.
+# Reconnaissance vocale sur la carte graphique NVIDIA. Sur Mac : --no-default-features.
 cuda = ["candle/cuda", "candle-nn/cuda", "moshi/cuda"]
+# Essais de mise à jour sur Mac : adresse dans ROTULUS_MAJ_SOURCE. Jamais dans une version publiée.
+essai-maj = []

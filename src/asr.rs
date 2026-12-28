@@ -65,12 +65,18 @@ pub fn input_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Journal de l'écoute : `%LOCALAPPDATA%\Rotulus\rotulus.log`.
+/// Dossier du journal : `%LOCALAPPDATA%\Rotulus`, ou `~/Library/Logs/Rotulus` sur Mac.
+fn log_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    return crate::mac::log_dir();
+    #[cfg(not(target_os = "macos"))]
+    std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Rotulus"))
+}
+
+/// Journal de l'écoute, dans `rotulus.log`.
 pub fn log(msg: &str) {
     use std::io::Write;
-    let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Rotulus")) else {
-        return;
-    };
+    let Some(dir) = log_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("rotulus.log")) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -158,6 +164,10 @@ fn serve(orders: &Receiver<Order>, send: &dyn Fn(Event), mut listen: impl FnMut(
 
 /// Écoute le micro jusqu'au prochain ordre. Le micro est fermé au retour.
 fn capture(model: &mut Model, mic: Option<String>, orders: &Receiver<Order>, level: &Mutex<f32>, send: &dyn Fn(Event)) -> Result<End> {
+    #[cfg(target_os = "macos")]
+    if let Some(end) = mic_access(orders, send) {
+        return Ok(end);
+    }
     send(Event::Status("Ouverture du micro…".into()));
     let (audio_rx, _stream, rate, name) = match open_mic(mic) {
         Ok(m) => m,
@@ -167,6 +177,7 @@ fn capture(model: &mut Model, mic: Option<String>, orders: &Receiver<Order>, lev
 
     let mut resampler = Resampler::new(rate);
     let mut buf: Vec<f32> = Vec::with_capacity(CHUNK * 4);
+    let mut pace = Pace::default();
     loop {
         match orders.try_recv() {
             Ok(o) => return Ok(End::Order(o)),
@@ -185,9 +196,51 @@ fn capture(model: &mut Model, mic: Option<String>, orders: &Receiver<Order>, lev
         resampler.push(&block, &mut buf);
         while buf.len() >= CHUNK {
             let chunk: Vec<f32> = buf.drain(..CHUNK).collect();
+            let t = std::time::Instant::now();
             for (w, _) in model.step(&chunk)? {
                 send(Event::Word(w));
             }
+            pace.0.push(t.elapsed().as_secs_f32() * 1000.0);
+        }
+    }
+}
+
+/// Durée de calcul de chaque pas (ms), notée dans le journal à la fin de l'écoute : au-delà de
+/// 80 ms, le texte prend du retard sur la voix.
+#[derive(Default)]
+struct Pace(Vec<f32>);
+
+impl Drop for Pace {
+    fn drop(&mut self) {
+        let late = self.0.iter().filter(|&&t| t > 80.0).count();
+        self.0.sort_by(f32::total_cmp);
+        if let Some(worst) = self.0.last() {
+            let (n, middle) = (self.0.len(), self.0[self.0.len() / 2]);
+            log(&format!("Écoute de {:.0} s : calcul {middle:.0} ms par pas de 80 ms, au pire {worst:.0} ms, {late} pas en retard sur {n}", n as f32 * 0.08));
+        }
+    }
+}
+
+/// Attend l'accord de macOS pour le micro. Rend ce qui empêche d'écouter, s'il y a lieu.
+#[cfg(target_os = "macos")]
+fn mic_access(orders: &Receiver<Order>, send: &dyn Fn(Event)) -> Option<End> {
+    let refused = || End::Mic("accès refusé à Rotulus, à autoriser dans Réglages Système › Confidentialité et sécurité › Microphone".into());
+    let answer = match crate::mac::mic() {
+        crate::mac::Mic::Allowed => return None,
+        crate::mac::Mic::Denied => return Some(refused()),
+        crate::mac::Mic::Asking(rx) => rx,
+    };
+    send(Event::Status("En attente de l'autorisation du micro…".into()));
+    loop {
+        match orders.try_recv() {
+            Ok(o) => return Some(End::Order(o)),
+            Err(TryRecvError::Disconnected) => return Some(End::Quit),
+            Err(TryRecvError::Empty) => {}
+        }
+        match answer.recv_timeout(Duration::from_millis(200)) {
+            Ok(true) => return None,
+            Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => return Some(refused()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
 }
@@ -355,22 +408,45 @@ pub struct Model {
 impl Model {
     /// Charge le modèle (téléchargé une fois depuis Hugging Face, ~2 Go).
     pub fn load(send: &dyn Fn(Event)) -> Result<Self> {
-        let dev = if crate::deps::cuda_ready() { Device::new_cuda(0)? } else { Device::Cpu };
+        let dev = if cfg!(target_os = "macos") {
+            Device::new_metal(0)?
+        } else if crate::deps::cuda_ready() {
+            Device::new_cuda(0)?
+        } else {
+            Device::Cpu
+        };
         let api = hf_hub::api::sync::ApiBuilder::from_env().with_progress(false).build()?;
         let repo = api.model(HF_REPO.to_string());
-        let cache = hf_hub::Cache::from_env().model(HF_REPO.to_string());
-        if cache.get("model.safetensors").is_none() {
+        // Déjà là, ou téléchargé à l'instant.
+        let file = |name: &str| crate::deps::model_file(name).map_or_else(|| repo.get(name), Ok);
+        #[cfg(not(target_os = "macos"))]
+        if crate::deps::model_file("model.safetensors").is_none() {
             send(Event::Status("Premier lancement : téléchargement du modèle de reconnaissance (environ 2 Go)…".into()));
         }
-        let config: Config = serde_json::from_str(&std::fs::read_to_string(repo.get("config.json")?)?)?;
-        let tokenizer = sentencepiece::SentencePieceProcessor::open(repo.get(&config.tokenizer_name)?)
+        let config: Config = serde_json::from_str(&std::fs::read_to_string(file("config.json")?)?)?;
+        let tokenizer = sentencepiece::SentencePieceProcessor::open(file(&config.tokenizer_name)?)
             .map_err(|e| anyhow!("découpeur de mots : {e}"))?;
-        let model_file = repo.get("model.safetensors")?;
-        let mimi_file = repo.get(&config.mimi_name)?;
-        send(Event::Status(if dev.is_cuda() { "Chargement du modèle sur la carte graphique…" } else { "Chargement du modèle (sans carte graphique NVIDIA : ce sera lent)…" }.into()));
-        let dtype = dev.bf16_default_to_f32();
-        let vb = unsafe { candle_nn::VarBuilder::from_mmaped_safetensors(&[&model_file], dtype, &dev)? };
-        let lm = moshi::lm::LmModel::new(&config.model_config(), moshi::nn::MaybeQuantizedVarBuilder::Real(vb))?;
+        let mimi_file = file(&config.mimi_name)?;
+        send(Event::Status(match dev {
+            Device::Metal(_) => "Chargement du modèle…",
+            Device::Cuda(_) => "Chargement du modèle sur la carte graphique…",
+            Device::Cpu => "Chargement du modèle (sans carte graphique NVIDIA : ce sera lent)…",
+        }.into()));
+        #[cfg(target_os = "macos")]
+        let vb = {
+            let light = crate::leger::path().context("dossier personnel introuvable")?;
+            moshi::nn::MaybeQuantizedVarBuilder::Quantized(
+                candle_transformers::quantized_var_builder::VarBuilder::from_gguf(light, &dev)?,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let vb = {
+            let model_file = file("model.safetensors")?;
+            moshi::nn::MaybeQuantizedVarBuilder::Real(unsafe {
+                candle_nn::VarBuilder::from_mmaped_safetensors(&[&model_file], dev.bf16_default_to_f32(), &dev)?
+            })
+        };
+        let lm = moshi::lm::LmModel::new(&config.model_config(), vb)?;
         let mimi = moshi::mimi::load(mimi_file.to_str().context("chemin du modèle")?, Some(32), &dev)?;
         let delay_tokens = (config.stt_config.audio_delay_seconds * 12.5) as usize;
         let state = moshi::asr::State::new(1, delay_tokens, 0., mimi, lm)?;
@@ -381,6 +457,12 @@ impl Model {
             prefix: (config.stt_config.audio_silence_prefix_seconds * RATE as f64) as usize,
             delay: ((config.stt_config.audio_delay_seconds + 1.0) * RATE as f64) as usize,
         };
+        if m.dev.is_metal() {
+            // macOS prépare ses calculs au premier pas (jusqu'à 6 s la toute première fois) : autant
+            // que ce soit ici, plutôt qu'aux premiers mots.
+            m.step(&[0f32; CHUNK])?;
+            m.state.reset()?;
+        }
         m.prime()?;
         Ok(m)
     }
@@ -401,7 +483,11 @@ impl Model {
     }
 
     pub fn device_name(&self) -> &'static str {
-        if self.dev.is_cuda() { "carte graphique" } else { "processeur" }
+        match self.dev {
+            Device::Metal(_) => "puce graphique",
+            Device::Cuda(_) => "carte graphique",
+            Device::Cpu => "processeur",
+        }
     }
 
     /// Un pas de 80 ms de son à 24 kHz → mots reconnus, avec l'instant où
@@ -424,26 +510,30 @@ impl Model {
         Ok(out)
     }
 
-    /// Fichier audio entier → mots, avec leur instant (en secondes). Pour les essais.
-    pub fn transcribe_file(&mut self, path: &str, secs: Option<f64>) -> Result<Vec<(f64, String, f64)>> {
+    /// Fichier audio entier → mots, avec leur instant (en secondes), et durée de calcul
+    /// de chaque pas de 80 ms (en ms). Pour les essais.
+    #[allow(clippy::type_complexity)]
+    pub fn transcribe_file(&mut self, path: &str, secs: Option<f64>) -> Result<(Vec<(f64, String, f64)>, Vec<f64>)> {
         let (pcm, rate) = kaudio::pcm_decode(path)?;
         let mut pcm = if rate as usize != RATE { kaudio::resample(&pcm, rate as usize, RATE)? } else { pcm };
         if let Some(s) = secs {
             pcm.truncate((s * RATE as f64) as usize);
         }
         pcm.resize(pcm.len() + self.delay, 0.0);
-        let mut out = Vec::new();
+        let (mut out, mut steps) = (Vec::new(), Vec::new());
         for (i, c) in pcm.chunks(CHUNK).enumerate() {
             if c.len() < CHUNK {
                 break;
             }
             // Instant où ce morceau de son est entièrement arrivé.
             let t = ((i + 1) * CHUNK) as f64 / RATE as f64;
+            let t0 = std::time::Instant::now();
             for (w, start) in self.step(c)? {
                 out.push((t, w, start));
             }
+            steps.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
-        Ok(out)
+        Ok((out, steps))
     }
 }
 
