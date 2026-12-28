@@ -2,6 +2,8 @@
 
 mod app;
 mod asr;
+#[cfg(windows)]
+mod clavier;
 mod deps;
 mod ecrans;
 mod glide;

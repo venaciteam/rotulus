@@ -3,12 +3,14 @@
 //!
 //! Deux fils : la capture audio (cpal) envoie des morceaux de son au fil de
 //! reconnaissance, qui renvoie les mots à l'interface au fur et à mesure.
+//!
+//! Le micro n'est ouvert que pendant le suivi : la pause le ferme. Le modèle,
+//! lui, reste chargé, pour reprendre sans attendre.
 
 use anyhow::{Context, Result, anyhow};
 use candle::{Device, Tensor};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,20 +23,37 @@ pub enum Event {
     Status(String),
     Ready(String),
     Word(String),
+    /// Micro fermé, modèle toujours chargé.
+    Paused,
+    /// Le micro n'a pas pu être ouvert, ou s'est arrêté : une reprise peut suffire.
+    Mic(String),
+    /// La reconnaissance s'est arrêtée : il faut repartir de zéro.
     Error(String),
 }
 
-/// Écoute en cours. L'arrêter = la lâcher (drop).
+enum Order {
+    /// Écouter ce micro (ou celui par défaut).
+    Listen(Option<String>),
+    Pause,
+}
+
+/// Reconnaissance chargée, micro ouvert ou non. L'arrêter = la lâcher (drop).
 pub struct Listener {
     pub events: Receiver<Event>,
     /// Niveau du micro (0 à 1), pour l'indicateur.
     pub level: Arc<Mutex<f32>>,
-    stop: Arc<AtomicBool>,
+    orders: Sender<Order>,
 }
 
-impl Drop for Listener {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+impl Listener {
+    /// Ouvre le micro `mic` (ou celui par défaut), ou passe à celui-ci.
+    pub fn listen(&self, mic: Option<String>) {
+        let _ = self.orders.send(Order::Listen(mic));
+    }
+
+    /// Ferme le micro.
+    pub fn pause(&self) {
+        let _ = self.orders.send(Order::Pause);
     }
 }
 
@@ -59,46 +78,105 @@ pub fn log(msg: &str) {
     }
 }
 
-/// Démarre l'écoute du micro `mic` (ou celui par défaut).
-pub fn listen(mic: Option<String>, repaint: impl Fn() + Send + Sync + 'static) -> Listener {
+/// Charge le modèle. Le micro reste fermé jusqu'au premier `Listener::listen`.
+pub fn start(repaint: impl Fn() + Send + 'static) -> Listener {
     let (tx, events) = mpsc::channel();
-    let stop = Arc::new(AtomicBool::new(false));
+    let (orders, order_rx) = mpsc::channel();
     let level = Arc::new(Mutex::new(0.0));
-    let repaint = Arc::new(repaint);
     {
-        let (stop, level, repaint) = (stop.clone(), level.clone(), repaint.clone());
+        let level = level.clone();
         std::thread::spawn(move || {
             let send = |e: Event| {
                 match &e {
                     Event::Status(m) | Event::Ready(m) => log(m),
-                    Event::Error(m) => log(&format!("ERREUR : {m}")),
-                    Event::Word(_) => {}
+                    Event::Mic(m) | Event::Error(m) => log(&format!("ERREUR : {m}")),
+                    Event::Word(_) | Event::Paused => {}
                 }
                 let _ = tx.send(e);
                 repaint();
             };
-            if let Err(e) = run(mic, &stop, &level, &send) {
+            if let Err(e) = run(&order_rx, &level, &send) {
                 send(Event::Error(format!("{e:#}")));
             }
         });
     }
-    Listener { events, level, stop }
+    Listener { events, level, orders }
 }
 
-fn run(mic: Option<String>, stop: &AtomicBool, level: &Mutex<f32>, send: &dyn Fn(Event)) -> Result<()> {
+fn run(orders: &Receiver<Order>, level: &Mutex<f32>, send: &dyn Fn(Event)) -> Result<()> {
     send(Event::Status("Chargement du modèle de reconnaissance…".into()));
     let mut model = Model::load(send)?;
+    serve(orders, send, |mic| {
+        let next = capture(&mut model, mic, orders, level, send);
+        if let Ok(mut l) = level.lock() {
+            *l = 0.0;
+        }
+        // Rien de ce qui a été entendu avant la pause ne doit ressortir à la reprise.
+        model.restart()?;
+        next
+    })
+}
+
+/// Ce qui met fin à une écoute.
+enum End {
+    Order(Order),
+    /// Micro indisponible.
+    Mic(String),
+    /// Plus personne n'attend de mots.
+    Quit,
+}
+
+/// Suit les ordres, l'un après l'autre. `listen` rend la main, micro fermé, au suivant.
+fn serve(orders: &Receiver<Order>, send: &dyn Fn(Event), mut listen: impl FnMut(Option<String>) -> Result<End>) -> Result<()> {
+    let mut next = orders.recv();
+    while let Ok(mut order) = next {
+        // Seul le dernier ordre compte : une pause pendant le chargement n'ouvre pas le micro.
+        loop {
+            match orders.try_recv() {
+                Ok(o) => order = o,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        next = match order {
+            Order::Listen(mic) => match listen(mic)? {
+                End::Order(o) => Ok(o),
+                End::Mic(e) => {
+                    send(Event::Mic(e));
+                    orders.recv()
+                }
+                End::Quit => return Ok(()),
+            },
+            Order::Pause => {
+                send(Event::Paused);
+                orders.recv()
+            }
+        };
+    }
+    Ok(())
+}
+
+/// Écoute le micro jusqu'au prochain ordre. Le micro est fermé au retour.
+fn capture(model: &mut Model, mic: Option<String>, orders: &Receiver<Order>, level: &Mutex<f32>, send: &dyn Fn(Event)) -> Result<End> {
     send(Event::Status("Ouverture du micro…".into()));
-    let (audio_rx, _stream, rate, name) = open_mic(mic)?;
+    let (audio_rx, _stream, rate, name) = match open_mic(mic) {
+        Ok(m) => m,
+        Err(e) => return Ok(End::Mic(format!("{e:#}"))),
+    };
     send(Event::Ready(format!("{name} · {}", model.device_name())));
 
     let mut resampler = Resampler::new(rate);
     let mut buf: Vec<f32> = Vec::with_capacity(CHUNK * 4);
-    while !stop.load(Ordering::Relaxed) {
+    loop {
+        match orders.try_recv() {
+            Ok(o) => return Ok(End::Order(o)),
+            Err(TryRecvError::Disconnected) => return Ok(End::Quit),
+            Err(TryRecvError::Empty) => {}
+        }
         let block = match audio_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(b) => b,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(_) => return Err(anyhow!("le micro s'est arrêté")),
+            Err(_) => return Ok(End::Mic("le micro s'est arrêté".into())),
         };
         let peak = block.iter().fold(0f32, |m, s| m.max(s.abs()));
         if let Ok(mut l) = level.lock() {
@@ -112,7 +190,6 @@ fn run(mic: Option<String>, stop: &AtomicBool, level: &Mutex<f32>, send: &dyn Fn
             }
         }
     }
-    Ok(())
 }
 
 type Mic = (Receiver<Vec<f32>>, cpal::Stream, usize, String);
@@ -304,14 +381,23 @@ impl Model {
             prefix: (config.stt_config.audio_silence_prefix_seconds * RATE as f64) as usize,
             delay: ((config.stt_config.audio_delay_seconds + 1.0) * RATE as f64) as usize,
         };
-        // Silence d'amorce.
-        let silence = vec![0f32; m.prefix];
-        for c in silence.chunks(CHUNK) {
-            if c.len() == CHUNK {
-                m.step(c)?;
-            }
-        }
+        m.prime()?;
         Ok(m)
+    }
+
+    /// Silence d'amorce.
+    fn prime(&mut self) -> Result<()> {
+        let silence = [0f32; CHUNK];
+        for _ in 0..self.prefix / CHUNK {
+            self.step(&silence)?;
+        }
+        Ok(())
+    }
+
+    /// Oublie tout ce qui a été entendu, comme après un chargement.
+    pub fn restart(&mut self) -> Result<()> {
+        self.state.reset()?;
+        self.prime()
     }
 
     pub fn device_name(&self) -> &'static str {
@@ -358,5 +444,61 @@ impl Model {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Joue `orders` d'un coup, puis ceux que chaque écoute reçoit à son tour, et rend le déroulé.
+    fn play(orders: Vec<Order>, during: Vec<End>) -> Vec<String> {
+        let (tx, rx) = mpsc::channel();
+        for o in orders {
+            tx.send(o).unwrap();
+        }
+        let tx = RefCell::new(Some(tx));
+        let log = RefCell::new(Vec::new());
+        let during = RefCell::new(during.into_iter());
+        let send = |e: Event| {
+            log.borrow_mut().push(match e {
+                Event::Paused => "pause".into(),
+                Event::Mic(e) => format!("micro : {e}"),
+                _ => "autre".to_string(),
+            });
+            // Plus d'ordre à venir : l'interface est fermée.
+            tx.borrow_mut().take();
+        };
+        serve(&rx, &send, |mic| {
+            log.borrow_mut().push(format!("écoute {}", mic.as_deref().unwrap_or("par défaut")));
+            Ok(during.borrow_mut().next().unwrap_or(End::Quit))
+        })
+        .unwrap();
+        log.into_inner()
+    }
+
+    #[test]
+    fn la_pause_ferme_le_micro() {
+        assert_eq!(play(vec![Order::Listen(None)], vec![End::Order(Order::Pause)]), ["écoute par défaut", "pause"]);
+    }
+
+    #[test]
+    fn pause_pendant_le_chargement() {
+        // Le micro ne s'ouvre pas du tout.
+        assert_eq!(play(vec![Order::Listen(None), Order::Pause], vec![]), ["pause"]);
+        // Pause puis reprise : une seule ouverture.
+        assert_eq!(play(vec![Order::Listen(None), Order::Pause, Order::Listen(None)], vec![]), ["écoute par défaut"]);
+    }
+
+    #[test]
+    fn changement_de_micro() {
+        let during = vec![End::Order(Order::Listen(Some("B".into())))];
+        assert_eq!(play(vec![Order::Listen(Some("A".into()))], during), ["écoute A", "écoute B"]);
+    }
+
+    #[test]
+    fn micro_indisponible_sans_tout_arreter() {
+        assert_eq!(play(vec![Order::Listen(None)], vec![End::Mic("absent".into())]), ["écoute par défaut", "micro : absent"]);
     }
 }
