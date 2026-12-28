@@ -48,6 +48,30 @@ const MAX_REACH: f32 = 1.5;
 const MARKER: Color32 = Color32::from_rgb(0x3a, 0x7b, 0xff);
 
 const DEFAULT_FONT: f32 = 46.0;
+
+/// Ce qui ne se dit pas pareil sous Windows et sur Mac.
+struct Words {
+    open: &'static str,
+    fullscreen: &'static str,
+    help: &'static str,
+    editor: &'static str,
+}
+
+const WORDS: Words = if cfg!(target_os = "macos") {
+    Words {
+        open: "Ouvrir un script… (⌘ O)",
+        fullscreen: "Plein écran (⌃ ⌘ F)",
+        help: "Flèches : mot / paragraphe · fn + flèches : partie · Clic : se placer · Défilement : regarder plus loin · ⌃ ⌘ F : plein écran",
+        editor: "TextEdit (Format › Convertir au format Texte)",
+    }
+} else {
+    Words {
+        open: "Ouvrir un script… (Ctrl + O)",
+        fullscreen: "Plein écran (F11)",
+        help: "Flèches : mot / paragraphe · Pages : partie · Clic : se placer · Molette : regarder plus loin · F11 : plein écran",
+        editor: "le Bloc-notes",
+    }
+};
 const STORAGE_KEY: &str = "reglages";
 
 #[derive(Serialize, Deserialize)]
@@ -145,11 +169,16 @@ pub struct App {
     voice_typing: bool,
     /// Nouvelle version de Rotulus (recherche au démarrage, installation sur accord).
     maj: Maj,
+    /// Écran maintenu allumé pendant le suivi.
+    #[cfg(target_os = "macos")]
+    awake: Option<crate::mac::Awake>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> Self {
         install_fonts(&cc.egui_ctx);
+        #[cfg(target_os = "macos")]
+        crate::mac::french_menu();
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let settings: Settings = cc
             .storage
@@ -185,6 +214,8 @@ impl App {
             voice_input: String::new(),
             voice_typing: false,
             maj: Maj::demarrer(&cc.egui_ctx),
+            #[cfg(target_os = "macos")]
+            awake: None,
         };
         if let Some(path) = file.or_else(|| app.settings.last_file.clone()) {
             app.open(&cc.egui_ctx, &path);
@@ -457,10 +488,14 @@ impl App {
                             .desired_width(540.0)
                             .text(format!("{} sur {}", deps::human(p.done), deps::human(p.total))),
                     );
-                    ui.weak("Le téléchargement continue si cette fenêtre est fermée.");
+                    ui.weak("La préparation continue si cette fenêtre est fermée.");
                     return;
                 }
-                ui.label("Pour suivre la voix, Rotulus a besoin d'éléments téléchargés une seule fois :");
+                if self.deps.cuda_missing.is_empty() && self.deps.model_missing.is_empty() {
+                    ui.label("Pour suivre la voix, Rotulus adapte une seule fois son modèle à ce Mac (quelques secondes, 1,2 Go sur le disque).");
+                } else {
+                    ui.label("Pour suivre la voix, Rotulus a besoin d'éléments téléchargés une seule fois :");
+                }
                 if !self.deps.cuda_missing.is_empty() {
                     ui.label(format!(
                         "•  les bibliothèques de calcul NVIDIA ({}, depuis le site de NVIDIA) ;",
@@ -480,7 +515,11 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let total = self.deps.cuda_bytes() + self.deps.model_bytes();
-                    let label = if self.setup_error.is_some() { "Réessayer".to_string() } else { format!("Télécharger ({})", deps::human(total)) };
+                    let label = match total {
+                        _ if self.setup_error.is_some() => "Réessayer".to_string(),
+                        0 => "Préparer".to_string(),
+                        _ => format!("Télécharger ({})", deps::human(total)),
+                    };
                     if ui.add(egui::Button::new(egui::RichText::new(label).strong()).fill(Color32::from_rgb(0x1d, 0x48, 0x94))).clicked() {
                         start = true;
                     }
@@ -569,7 +608,7 @@ impl App {
 
     fn pick_file(&mut self, ctx: &egui::Context) {
         let mut dialog = rfd::FileDialog::new().add_filter("Scripts (.md, .txt)", &["md", "markdown", "txt"]);
-        // Dossier du dernier script ; au premier lancement, celui que propose Windows.
+        // Dossier du dernier script ; au premier lancement, celui que propose le système.
         if let Some(dir) = self.settings.last_file.as_ref().and_then(|p| p.parent()).filter(|d| d.exists()) {
             dialog = dialog.set_directory(dir);
         }
@@ -579,7 +618,7 @@ impl App {
     }
 
     /// Enregistre le script d'exemple là où la personne le choisit, puis l'ouvre. Un `.txt` : un
-    /// double-clic l'ouvre dans le Bloc-notes, alors qu'un `.md` n'a souvent aucun logiciel attitré.
+    /// double-clic l'ouvre dans le Bloc-notes ou TextEdit, alors qu'un `.md` n'a souvent aucun logiciel attitré.
     fn create_example(&mut self, ctx: &egui::Context) {
         let dialog = rfd::FileDialog::new()
             .set_title("Enregistrer le script d'exemple")
@@ -592,8 +631,11 @@ impl App {
     }
 
     fn write_example(&mut self, ctx: &egui::Context, path: &Path) {
-        // Fins de ligne de Windows, quelles que soient celles du dépôt.
-        let text = script::EXAMPLE.replace("\r\n", "\n").replace('\n', "\r\n");
+        // Fins de ligne du système, quelles que soient celles du dépôt.
+        let mut text = script::EXAMPLE.replace("\r\n", "\n");
+        if cfg!(windows) {
+            text = text.replace('\n', "\r\n");
+        }
         match std::fs::write(path, text) {
             Ok(()) => self.open(ctx, path),
             Err(e) => self.message = Some(format!("Impossible d'enregistrer {} : {e}", path.display())),
@@ -704,8 +746,12 @@ impl App {
             (Modifiers::NONE, Key::Escape, "esc"),
             (Modifiers::NONE, Key::Space, "listen"),
         ];
+        // Les raccourcis habituels du Mac, en plus.
+        const MAC_KEYS: &[(Modifiers, Key, &str)] =
+            &[(Modifiers::COMMAND.plus(Modifiers::CTRL), Key::F, "full"), (Modifiers::COMMAND, Key::W, "close")];
         let actions: Vec<&str> = ctx.input_mut(|i| {
-            KEYS.iter().filter(|(m, k, _)| i.consume_key(*m, *k)).map(|(_, _, a)| *a).collect()
+            let mac = if cfg!(target_os = "macos") { MAC_KEYS } else { &[] };
+            mac.iter().chain(KEYS).filter(|(m, k, _)| i.consume_key(*m, *k)).map(|(_, _, a)| *a).collect()
         });
         for a in actions {
             match a {
@@ -730,6 +776,7 @@ impl App {
                 }
                 "full" => self.set_fullscreen(ctx, !self.fullscreen),
                 "esc" if self.fullscreen => self.set_fullscreen(ctx, false),
+                "close" => ctx.send_viewport_cmd(ViewportCommand::Close),
                 "listen" => self.toggle_following(ctx),
                 _ => {}
             }
@@ -822,8 +869,12 @@ impl App {
                 self.show_voices = !self.show_voices;
             }
             ui.separator();
-            if ui.button("Plein écran (F11)").clicked() {
+            if ui.button(WORDS.fullscreen).clicked() {
                 self.set_fullscreen(ui.ctx(), true);
+            }
+            #[cfg(target_os = "macos")]
+            if ui.button("Rechercher une mise à jour").clicked() {
+                self.maj.rechercher(ui.ctx());
             }
         });
     }
@@ -861,11 +912,10 @@ impl App {
                 ui.label(m);
             }
             // Rappel des commandes, seulement s'il tient à côté du reste.
-            const AIDE: &str = "Flèches : mot / paragraphe · Pages : partie · Clic : se placer · Molette : regarder plus loin · F11 : plein écran";
             let font = egui::TextStyle::Body.resolve(ui.style());
-            let largeur = ui.painter().layout_no_wrap(AIDE.into(), font, NOTE).size().x;
+            let largeur = ui.painter().layout_no_wrap(WORDS.help.into(), font, NOTE).size().x;
             if ui.available_width() > largeur + 16.0 {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(AIDE));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(WORDS.help));
             }
         });
     }
@@ -969,7 +1019,7 @@ impl App {
                 let text = |s: &str| egui::RichText::new(s).size(17.0);
                 ui.label(egui::RichText::new("Glisser un script dans cette fenêtre, ou commencer ici").size(22.0).color(TEXT));
                 ui.add_space(4.0);
-                let open = egui::Button::new(text("Ouvrir un script… (Ctrl + O)").strong()).fill(Color32::from_rgb(0x1d, 0x48, 0x94));
+                let open = egui::Button::new(text(WORDS.open).strong()).fill(Color32::from_rgb(0x1d, 0x48, 0x94));
                 if ui.add_sized(size, open).clicked() {
                     self.pick_file(ui.ctx());
                 }
@@ -977,7 +1027,7 @@ impl App {
                     self.create_example(ui.ctx());
                 }
                 ui.add_space(4.0);
-                ui.label(text("Un script est un simple fichier texte (.txt ou .md), écrit avec le Bloc-notes ou un autre logiciel. L'exemple montre les signes que Rotulus reconnaît, et se modifie comme n'importe quel texte.").color(NOTE));
+                ui.label(text(&format!("Un script est un simple fichier texte (.txt ou .md), écrit avec {} ou un autre logiciel. L'exemple montre les signes que Rotulus reconnaît, et se modifie comme n'importe quel texte.", WORDS.editor)).color(NOTE));
             });
         });
     }
@@ -1176,6 +1226,10 @@ impl eframe::App for App {
 
         self.poll_asr();
         self.maj.suivre();
+        #[cfg(target_os = "macos")]
+        if self.following != self.awake.is_some() {
+            self.awake = self.following.then(crate::mac::Awake::new);
+        }
         if !self.voice_typing {
             self.handle_keys(&ctx);
         }
@@ -1348,8 +1402,41 @@ impl Ink {
     }
 }
 
+/// Polices : celle du système, San Francisco (normal, gras, italique), avec repli sur celles
+/// d'egui pour les symboles absents. Un seul fichier contient toutes les graisses.
+#[cfg(target_os = "macos")]
+fn install_fonts(ctx: &egui::Context) {
+    let mut defs = FontDefinitions::default();
+    let fallback = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    // Le texte du script est grand (dessin « Display », 28) ; celui des barres, petit (17).
+    let faces = [
+        ("r", "SFNS.ttf", 400.0, 28.0),
+        ("b", "SFNS.ttf", 700.0, 28.0),
+        ("i", "SFNSItalic.ttf", 400.0, 28.0),
+        ("bi", "SFNSItalic.ttf", 700.0, 28.0),
+        ("barre", "SFNS.ttf", 400.0, 17.0),
+    ];
+    for (name, file, weight, size) in faces {
+        let mut chain = Vec::new();
+        if let Ok(bytes) = std::fs::read(Path::new("/System/Library/Fonts").join(file)) {
+            let mut data = FontData::from_owned(bytes);
+            data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight), (b"opsz", size)]);
+            defs.font_data.insert(name.into(), Arc::new(data));
+            chain.push(name.to_string());
+            if name == "barre" {
+                defs.families.entry(FontFamily::Proportional).or_default().insert(0, name.into());
+                continue;
+            }
+        }
+        chain.extend(fallback.iter().cloned());
+        defs.families.insert(FontFamily::Name(name.into()), chain);
+    }
+    ctx.set_fonts(defs);
+}
+
 /// Polices : Segoe UI de Windows (normal, gras, italique), avec repli sur
 /// celles d'egui pour les symboles absents.
+#[cfg(not(target_os = "macos"))]
 fn install_fonts(ctx: &egui::Context) {
     let mut defs = FontDefinitions::default();
     let fallback = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();

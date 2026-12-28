@@ -1,15 +1,19 @@
-﻿# Fabrique Rotulus sur ce PC et publie la version sur GitHub (installateur Velopack et paquets
-# de mise à jour). Rotulus n'existe que pour Windows : le PC publie seul.
+﻿# Fabrique Rotulus sur ce PC et envoie la version sur GitHub (installateur Velopack et paquets
+# de mise à jour).
+#
+# Deux machines : le PC d'abord (ce script, qui crée la version en brouillon), le Mac ensuite (scripts/publier.sh, qui
+# ajoute ses fichiers et publie). Les copies installées et les liens de téléchargement ne voient ainsi que des
+# versions complètes.
 #
 # Le code et les versions sont sur le même dépôt public (origin) : Rotulus y cherche ses mises à jour
 # (src/maj.rs). Ne pas changer cette adresse, les copies déjà installées ne connaissent qu'elle.
 #
-#   .\scripts\publier.ps1             fabrique origin/main et publie la version de Cargo.toml
+#   .\scripts\publier.ps1             fabrique origin/main et envoie la version de Cargo.toml, en brouillon
 #   .\scripts\publier.ps1 -Essai      fabrique tout et copie les fichiers, sans rien envoyer
 #   .\scripts\publier.ps1 -SansTests  saute les tests (déconseillé pour une publication)
 #
 # Avant : commit de version sur main (Cargo.toml + Cargo.lock, notes\vX.Y.Z.md), push. Le script
-# pose ensuite l'étiquette vX.Y.Z sur origin/main et publie.
+# pose ensuite l'étiquette vX.Y.Z sur origin/main et envoie le brouillon.
 #
 # Prérequis : Rust, Visual Studio Build Tools (C++), CUDA Toolkit 12.9, CMake, .NET 8 (pour vpk), gh.
 # La fabrication se fait dans une copie propre, hors du dépôt : $env:ROTULUS_BUILD_DIR s'il existe, sinon
@@ -143,12 +147,13 @@ Get-ChildItem $Sortie | ForEach-Object { Write-Host ("    {0}  {1:N1} Mo" -f $_.
 
 if ($Essai) { Write-Host "`nEssai terminé, rien n'est envoyé : $Sortie" -ForegroundColor Green; exit 0 }
 
-Etape "Publication $Etiquette sur $Nom"
+Etape "Brouillon $Etiquette sur $Nom"
 git rev-parse -q --verify "refs/tags/$Etiquette" *> $null
 if ($LASTEXITCODE -ne 0) { git tag $Etiquette $Commit; Verifier "git tag" }
 git push origin "refs/tags/$Etiquette"; Verifier "git push de l'étiquette"
+# Sans --publish : la version reste en brouillon jusqu'à l'envoi des fichiers du Mac.
 vpk upload github --repoUrl "https://github.com/$Nom" --token (gh auth token) `
-    --outputDir $releases --tag $Etiquette --releaseName $Titre --publish @pre
+    --outputDir $releases --tag $Etiquette --releaseName $Titre @pre
 Verifier "vpk upload"
 # Installateur sous le nom du README. La mise à jour automatique n'utilise que les paquets (.nupkg)
 # et releases.win.json, qui gardent leur nom.
@@ -158,5 +163,4 @@ $assets = (gh release view $Etiquette --repo $Nom --json assets | ConvertFrom-Js
 foreach ($f in "$packId-win-Setup.exe", "$packId-win-Portable.zip") {
     if ($assets -contains $f) { gh release delete-asset $Etiquette $f --repo $Nom --yes; Verifier "suppression de $f" }
 }
-if (-not $Beta) { gh release edit $Etiquette --latest --repo $Nom; Verifier "désignation de la dernière version" }
-Write-Host "`nPubliée : https://github.com/$Nom/releases/tag/$Etiquette" -ForegroundColor Green
+Write-Host "`nBrouillon prêt. Reste à lancer scripts/publier.sh sur le Mac, sur le même commit : il publie." -ForegroundColor Green

@@ -8,6 +8,9 @@
 //! - Le modèle de reconnaissance Kyutai, depuis Hugging Face, dans le cache
 //!   habituel (`HF_HOME`, sinon `~/.cache/huggingface`).
 //!
+//! Sur Mac, pas de bibliothèques à installer : seulement le modèle, dans
+//! `~/Library/Application Support/Rotulus`, dont Rotulus fait une version allégée (`leger.rs`).
+//!
 //! Tout est vérifié avant usage ; rien ne s'installe ailleurs.
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -77,11 +80,13 @@ pub struct Status {
     pub gpu: Gpu,
     pub cuda_missing: Vec<&'static CudaPart>,
     pub model_missing: Vec<(&'static str, u64)>,
+    /// Le modèle allégé reste à fabriquer (Mac seulement).
+    pub light_missing: bool,
 }
 
 impl Status {
     pub fn ready(&self) -> bool {
-        self.gpu == Gpu::Ok && self.cuda_missing.is_empty() && self.model_missing.is_empty()
+        self.gpu == Gpu::Ok && self.cuda_missing.is_empty() && self.model_missing.is_empty() && !self.light_missing
     }
 
     pub fn cuda_bytes(&self) -> u64 {
@@ -110,16 +115,23 @@ pub fn cuda_dir() -> PathBuf {
 /// À appeler au tout début : Windows cherchera aussi les bibliothèques CUDA
 /// dans leur dossier quand le programme en aura besoin.
 pub fn activate() {
-    use std::os::windows::ffi::OsStrExt;
-    let wide: Vec<u16> = cuda_dir().as_os_str().encode_wide().chain([0]).collect();
-    unsafe {
-        windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW(wide.as_ptr());
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = cuda_dir().as_os_str().encode_wide().chain([0]).collect();
+        unsafe {
+            windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW(wide.as_ptr());
+        }
     }
 }
 
 /// Carte NVIDIA et pilote, interrogés par le pilote lui-même (nvcuda.dll),
 /// sans les bibliothèques CUDA. Le calcul se fait sur la première carte.
+/// Sur Mac, la puce graphique est toujours là : rien à vérifier.
 pub fn gpu() -> Gpu {
+    if cfg!(target_os = "macos") {
+        return Gpu::Ok;
+    }
     type GetVersion = unsafe extern "system" fn(*mut i32) -> i32;
     type Init = unsafe extern "system" fn(u32) -> i32;
     type GetCount = unsafe extern "system" fn(*mut i32) -> i32;
@@ -177,12 +189,35 @@ fn cuda_present(p: &CudaPart) -> bool {
     p.dlls.iter().all(|d| cuda_dir().join(d).is_file())
 }
 
+/// Fichier du modèle déjà sur cette machine : dans le dossier de Rotulus (Mac), ou dans le cache
+/// habituel de Hugging Face.
+pub fn model_file(name: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if let Some(p) = crate::leger::cache().and_then(|c| c.model(crate::asr::HF_REPO.to_string()).get(name)) {
+        return Some(p);
+    }
+    hf_hub::Cache::from_env().model(crate::asr::HF_REPO.to_string()).get(name)
+}
+
+#[cfg(target_os = "macos")]
+fn light_missing() -> bool {
+    !crate::leger::path().is_some_and(|p| p.is_file())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn light_missing() -> bool {
+    false
+}
+
 pub fn status() -> Status {
-    let cache = hf_hub::Cache::from_env().model(crate::asr::HF_REPO.to_string());
+    // Une fois le modèle allégé fabriqué, le complet ne sert plus.
+    let light_missing = light_missing();
+    let needed = |f: &str| light_missing || cfg!(not(target_os = "macos")) || f != "model.safetensors";
     Status {
         gpu: gpu(),
-        cuda_missing: CUDA_PARTS.iter().filter(|p| !cuda_present(p)).collect(),
-        model_missing: MODEL_FILES.iter().copied().filter(|(f, _)| cache.get(f).is_none()).collect(),
+        cuda_missing: CUDA_PARTS.iter().filter(|p| !cfg!(target_os = "macos") && !cuda_present(p)).collect(),
+        model_missing: MODEL_FILES.iter().copied().filter(|(f, _)| needed(f) && model_file(f).is_none()).collect(),
+        light_missing,
     }
 }
 
@@ -203,7 +238,18 @@ pub fn install(progress: &Mutex<Progress>) -> Result<()> {
             .with_context(|| format!("bibliothèques NVIDIA ({})", part.label))?;
         base += part.size;
     }
-    let api = hf_hub::api::sync::ApiBuilder::from_env().with_progress(false).build()?;
+    let builder = hf_hub::api::sync::ApiBuilder::from_env().with_progress(false);
+    #[cfg(target_os = "macos")]
+    let builder = {
+        let cache = crate::leger::cache().context("dossier personnel introuvable")?;
+        // Le modèle téléchargé et sa version allégée se côtoient le temps de la fabrication.
+        let need = total + if st.light_missing { crate::leger::SIZE } else { 0 };
+        if let Some(free) = crate::mac::free_space(cache.path()).filter(|&f| f < need + 500_000_000) {
+            bail!("place insuffisante sur le disque : {} nécessaires, {} libres", human(need + 500_000_000), human(free));
+        }
+        builder.with_cache_dir(cache.path().clone())
+    };
+    let api = builder.build()?;
     let repo = api.model(crate::asr::HF_REPO.to_string());
     for (file, size) in &st.model_missing {
         set(&|p| p.step = "Modèle de reconnaissance vocale".into());
@@ -212,6 +258,30 @@ pub fn install(progress: &Mutex<Progress>) -> Result<()> {
         repo.download_with_progress(file, HfProgress { done: 0, report: &report })
             .with_context(|| format!("modèle de reconnaissance ({file})"))?;
         base += size;
+    }
+    #[cfg(target_os = "macos")]
+    if st.light_missing {
+        let source = model_file("model.safetensors").context("modèle introuvable après le téléchargement")?;
+        set(&|p| *p = Progress { step: "Adaptation du modèle à ce Mac".into(), done: 0, total: crate::leger::SIZE });
+        let report = |f: f64| set(&|p| p.done = (f * crate::leger::SIZE as f64) as u64);
+        // Celui du cache de Hugging Face peut servir à d'autres logiciels : Rotulus n'y touche pas.
+        let forget = || {
+            if crate::leger::cache().is_some_and(|c| source.starts_with(c.path())) {
+                // Un lien, et le fichier qu'il désigne, rangé à côté par hf-hub.
+                if let (Ok(link), Some(dir)) = (std::fs::read_link(&source), source.parent()) {
+                    let _ = std::fs::remove_file(dir.join(link));
+                }
+                let _ = std::fs::remove_file(&source);
+            }
+        };
+        if !crate::leger::intact(&source, &report)? {
+            forget();
+            bail!("modèle de reconnaissance abîmé pendant le téléchargement (empreinte différente), réessayez");
+        }
+        // En cas d'échec ici (disque plein…), le modèle téléchargé reste : inutile de le reprendre.
+        crate::leger::make(&source, &report).context("adaptation du modèle")?;
+        forget();
+        return Ok(());
     }
     set(&|p| {
         p.done = total;

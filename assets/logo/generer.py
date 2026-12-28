@@ -1,5 +1,5 @@
 """Génère les images de marque de Rotulus à partir d'une seule description
-du logo : icône Windows (.ico), image PNG, icône de la fenêtre.
+du logo : icône Windows (.ico), icône Mac (.icns), image PNG, icône de la fenêtre.
 
 Utilisation (Python 3 et Pillow) :
     python assets/logo/generer.py            fichiers du logo choisi
@@ -91,7 +91,20 @@ def apercu():
     planche.save(ICI / "apercu.png")
 
 
+def avec_marge(taille):
+    """Grille du Dock de macOS : marge de 100/1024 autour du carré."""
+    marge = round(taille * 100 / 1024)
+    image = Image.new("RGBA", (taille, taille), (0, 0, 0, 0))
+    image.alpha_composite(icone(taille - 2 * marge), (marge, marge))
+    return image
+
+
+def icone_mac():
+    avec_marge(1024).save(ICI / "rotulus.icns", append_images=[avec_marge(t) for t in (32, 64, 128, 256, 512)])
+
+
 def fichiers():
+    icone_mac()
     icone(512).save(ICI / "rotulus-512.png")
     icone(256).save(ICI / "rotulus-256.png")
     tailles = [16, 20, 24, 32, 40, 48, 64, 128, 256]
