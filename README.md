@@ -191,7 +191,7 @@ Les scripts ne sont jamais touchés : Rotulus ne fait que les lire.
 
 ## Confidentialité
 
-Rotulus ne collecte rien et n'envoie rien. Le son du micro est traité sur l'ordinateur et n'est pas enregistré. Rotulus ne se connecte à Internet que pour les téléchargements du premier lancement (NVIDIA, Hugging Face) et pour chercher les nouvelles versions sur GitHub. Un journal technique, sans les mots entendus, reste dans `%LOCALAPPDATA%\Rotulus\rotulus.log`.
+Rotulus ne collecte rien et n'envoie rien. Le son du micro est traité sur l'ordinateur et n'est pas enregistré. Le micro n'est ouvert que pendant le suivi : la pause le ferme. Rotulus ne se connecte à Internet que pour les téléchargements du premier lancement (NVIDIA, Hugging Face) et pour chercher les nouvelles versions sur GitHub. Un journal technique, sans les mots entendus, reste dans `%LOCALAPPDATA%\Rotulus\rotulus.log`.
 
 ## Signaler un problème
 
@@ -217,7 +217,9 @@ Prérequis : [Rust](https://rustup.rs), Visual Studio Build Tools (C++), CUDA To
 | `src/tracker.rs`, `src/numbers.rs` | alignement des mots entendus sur le script, nombres dits en toutes lettres |
 | `src/asr.rs` | micro et reconnaissance vocale |
 | `src/deps.rs` | téléchargements du premier lancement, détection de la carte |
+| `src/glide.rs` | mouvement du texte à chaque changement de ligne |
 | `src/ecrans.rs` | passage d'un écran à l'autre quand leurs zooms diffèrent (contournement d'un bug de winit) |
+| `src/clavier.rs` | touches tapées quand la fenêtre a perdu le clavier (évite un son d'erreur de Windows) |
 | `src/maj.rs` | mises à jour |
 | `assets/logo/` | l'icône et le script qui la dessine |
 | `scripts/publier.ps1` | fabrique et publie une version |
