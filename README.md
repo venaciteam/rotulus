@@ -23,7 +23,7 @@ Le texte défile tout seul au rythme de la lecture, revient en arrière quand un
 
 ## Télécharger
 
-**Windows 10 et 11** (64 bits) :
+**Windows 10** (mise à jour de mai 2020 ou plus récente) **et 11**, 64 bits :
 
 - **[Télécharger l'installateur pour Windows](https://github.com/venaciteam/rotulus/releases/latest/download/Rotulus-Setup.exe)** : il s'installe sans droits administrateur. **Pour suivre la voix**, il faut une carte graphique **NVIDIA RTX 30 ou plus récente** (voir [Ce qu'il faut](#ce-quil-faut)). Sans elle, le prompteur marche à la main : flèches, clic, molette.
 
