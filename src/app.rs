@@ -3,7 +3,11 @@
 use crate::asr;
 use crate::deps;
 use crate::glide::{self, Glide};
+#[cfg(target_os = "macos")]
+use crate::mac::Awake;
 use crate::maj::Maj;
+#[cfg(windows)]
+use crate::veille::Awake;
 use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
 use crate::script::{self, Kind, Script};
@@ -170,8 +174,8 @@ pub struct App {
     /// Nouvelle version de Rotulus (recherche au démarrage, installation sur accord).
     maj: Maj,
     /// Écran maintenu allumé pendant le suivi.
-    #[cfg(target_os = "macos")]
-    awake: Option<crate::mac::Awake>,
+    #[cfg(any(target_os = "macos", windows))]
+    awake: Option<Awake>,
 }
 
 impl App {
@@ -214,7 +218,7 @@ impl App {
             voice_input: String::new(),
             voice_typing: false,
             maj: Maj::demarrer(&cc.egui_ctx),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             awake: None,
         };
         if let Some(path) = file.or_else(|| app.settings.last_file.clone()) {
@@ -872,9 +876,15 @@ impl App {
             if ui.button(WORDS.fullscreen).clicked() {
                 self.set_fullscreen(ui.ctx(), true);
             }
-            #[cfg(target_os = "macos")]
             if ui.button("Rechercher une mise à jour").clicked() {
                 self.maj.rechercher(ui.ctx());
+            }
+            // Seulement si elle tient sur la ligne : dans une petite fenêtre, la recherche la donne aussi.
+            let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let largeur = ui.painter().layout_no_wrap(version.into(), font, NOTE).size().x;
+            if ui.available_size_before_wrap().x >= largeur {
+                ui.weak(version);
             }
         });
     }
@@ -1226,9 +1236,9 @@ impl eframe::App for App {
 
         self.poll_asr();
         self.maj.suivre();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if self.following != self.awake.is_some() {
-            self.awake = self.following.then(crate::mac::Awake::new);
+            self.awake = self.following.then(Awake::new);
         }
         if !self.voice_typing {
             self.handle_keys(&ctx);

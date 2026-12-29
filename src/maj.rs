@@ -5,8 +5,9 @@
 //! téléchargé sans un clic. Une fois la version téléchargée, elle s'installe à la fermeture de
 //! Rotulus, ou tout de suite par « Redémarrer maintenant ».
 //!
-//! Sans effet quand Rotulus n'a pas été installé par `Rotulus-Setup.exe` (exe lancé depuis
-//! `target`) et silencieux hors connexion.
+//! La recherche du démarrage se tait quand il n'y a rien à proposer, hors connexion, ou quand
+//! Rotulus n'a pas été installé par `Rotulus-Setup.exe` (exe lancé depuis `target`). Celle du
+//! bouton « Rechercher une mise à jour » donne toujours son résultat.
 
 use eframe::egui::{self, Ui};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -18,10 +19,13 @@ use velopack::{UpdateCheck, UpdateInfo, UpdateManager};
 const DEPOT_VERSIONS: &str = "https://github.com/venaciteam/rotulus";
 /// Pour les essais : dossier de paquets (sortie de `vpk pack`) ou adresse à la place du dépôt.
 const SOURCE_ESSAI: &str = "ROTULUS_MAJ_SOURCE";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 enum Etat {
-    /// Pas installé par Velopack, déjà à jour, hors ligne, ou proposition écartée.
+    /// Rien à dire : à jour, hors ligne, pas installé par Velopack, ou proposition écartée.
     Rien,
+    Recherche,
+    AJour,
     Disponible { version: String, taille: u64 },
     Telechargement { version: String, pourcent: i16 },
     /// Téléchargée : installée à la fermeture, ou tout de suite sur demande.
@@ -30,7 +34,9 @@ enum Etat {
 }
 
 enum Message {
+    AJour,
     Trouvee(Box<UpdateInfo>),
+    RechercheEchouee(String),
     Progression(i16),
     Telechargee,
     Echec(String),
@@ -40,6 +46,8 @@ pub struct Maj {
     etat: Etat,
     info: Option<Box<UpdateInfo>>,
     rx: Option<Receiver<Message>>,
+    /// Recherche demandée par un clic : son résultat s'affiche, même s'il n'y a rien de nouveau.
+    demandee: bool,
     /// L'installation est déjà confiée à Velopack (ne pas la relancer à la fermeture).
     confiee: bool,
 }
@@ -48,12 +56,31 @@ fn source() -> Box<dyn UpdateSource> {
     match std::env::var(SOURCE_ESSAI) {
         Ok(s) if !s.trim().is_empty() => Box::new(AutoSource::new(s.trim())),
         // Une bêta (0.2.0-beta.1) cherche aussi les bêtas ; une version normale, non.
-        _ => Box::new(GithubSource::new(DEPOT_VERSIONS, None, env!("CARGO_PKG_VERSION").contains('-'))),
+        _ => Box::new(GithubSource::new(DEPOT_VERSIONS, None, VERSION.contains('-'))),
     }
 }
 
 fn manager() -> Result<UpdateManager, velopack::Error> {
     UpdateManager::new_boxed(source(), None, None)
+}
+
+/// Cherche une version plus récente.
+fn chercher() -> Message {
+    match manager().and_then(|m| m.check_for_updates()) {
+        Ok(UpdateCheck::UpdateAvailable(info)) => Message::Trouvee(info),
+        Ok(UpdateCheck::NoUpdateAvailable) => Message::AJour,
+        Ok(UpdateCheck::RemoteIsEmpty) => Message::RechercheEchouee("aucune version trouvée sur GitHub".into()),
+        Err(e) => Message::RechercheEchouee(raison(&e)),
+    }
+}
+
+/// Ce qui a échoué, dit en français quand la cause est connue.
+fn raison(e: &velopack::Error) -> String {
+    match e {
+        velopack::Error::NotInstalled(_) => "Rotulus doit d'abord être installé avec Rotulus-Setup.exe".into(),
+        velopack::Error::Network(_) => "connexion à GitHub impossible".into(),
+        e => e.to_string(),
+    }
 }
 
 /// Taille à télécharger : les paquets partiels s'il y en a, sinon le paquet complet.
@@ -68,16 +95,31 @@ fn taille(info: &UpdateInfo) -> u64 {
 impl Maj {
     /// Lance la recherche en arrière-plan (ne bloque pas l'interface).
     pub fn demarrer(ctx: &egui::Context) -> Self {
+        let mut maj = Self { etat: Etat::Rien, info: None, rx: None, demandee: false, confiee: false };
+        maj.lancer_recherche(ctx);
+        maj
+    }
+
+    fn lancer_recherche(&mut self, ctx: &egui::Context) {
         let (tx, rx) = channel();
+        self.rx = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            // Échec (pas installé, hors ligne…) : rien à proposer, sans message.
-            if let Ok(Ok(UpdateCheck::UpdateAvailable(info))) = manager().map(|m| m.check_for_updates()) {
-                let _ = tx.send(Message::Trouvee(info));
-                ctx.request_repaint();
-            }
+            let _ = tx.send(chercher());
+            ctx.request_repaint();
         });
-        Self { etat: Etat::Rien, info: None, rx: Some(rx), confiee: false }
+    }
+
+    /// Recherche demandée par un clic.
+    pub fn rechercher(&mut self, ctx: &egui::Context) {
+        // Une version déjà trouvée ou en cours de téléchargement reste affichée.
+        if matches!(self.etat, Etat::Disponible { .. } | Etat::Telechargement { .. } | Etat::Prete { .. } | Etat::Recherche) {
+            return;
+        }
+        self.demandee = true;
+        self.info = None;
+        self.etat = Etat::Recherche;
+        self.lancer_recherche(ctx);
     }
 
     /// Relève les nouvelles de la recherche ou du téléchargement (à chaque image).
@@ -90,13 +132,20 @@ impl Maj {
                     self.etat = Etat::Disponible { version, taille: taille(&info) };
                     self.info = Some(info);
                 }
+                Message::AJour if self.demandee => self.etat = Etat::AJour,
+                Message::RechercheEchouee(e) if self.demandee => self.etat = Etat::Erreur(e),
+                // Au démarrage : rien à proposer, sans message.
+                Message::AJour | Message::RechercheEchouee(_) => {}
                 Message::Progression(p) => {
                     if let Etat::Telechargement { pourcent, .. } = &mut self.etat {
                         *pourcent = p.clamp(0, 100);
                     }
                 }
                 Message::Telechargee => self.etat = Etat::Prete { version: self.version() },
-                Message::Echec(e) => self.etat = Etat::Erreur(e),
+                Message::Echec(e) => {
+                    crate::asr::log(&format!("ERREUR (mise à jour) : {e}"));
+                    self.etat = Etat::Erreur(e);
+                }
             }
         }
     }
@@ -125,7 +174,7 @@ impl Maj {
             let _ = progression.join();
             let _ = tx.send(match fin {
                 Ok(()) => Message::Telechargee,
-                Err(e) => Message::Echec(format!("{e}")),
+                Err(e) => Message::Echec(raison(&e)),
             });
             ctx.request_repaint();
         });
@@ -139,7 +188,7 @@ impl Maj {
                 self.confiee = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Err(e) => self.etat = Etat::Erreur(format!("{e}")),
+            Err(e) => self.etat = Etat::Erreur(raison(&e)),
         }
     }
 
@@ -155,6 +204,12 @@ impl Maj {
         }
     }
 
+    /// « Plus tard » ou « Fermer » : la ligne disparaît.
+    fn ecarter(&mut self) {
+        self.etat = Etat::Rien;
+        self.demandee = false;
+    }
+
     pub fn visible(&self) -> bool {
         !matches!(self.etat, Etat::Rien)
     }
@@ -164,13 +219,22 @@ impl Maj {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| match &self.etat {
             Etat::Rien => {}
+            Etat::Recherche => {
+                ui.label("Recherche d'une mise à jour…");
+            }
+            Etat::AJour => {
+                ui.label(format!("Rotulus {VERSION} est la dernière version."));
+                if ui.button("Fermer").clicked() {
+                    self.ecarter();
+                }
+            }
             Etat::Disponible { version, taille } => {
-                ui.label(format!("Nouvelle version de Rotulus : {version} ({}).", crate::deps::human(*taille)));
+                ui.label(format!("Nouvelle version de Rotulus : {version} ({}). Version installée : {VERSION}.", crate::deps::human(*taille)));
                 if ui.button("Télécharger").clicked() {
                     self.telecharger(&ctx);
                 }
                 if ui.button("Plus tard").clicked() {
-                    self.etat = Etat::Rien;
+                    self.ecarter();
                 }
             }
             Etat::Telechargement { version, pourcent } => {
@@ -183,14 +247,51 @@ impl Maj {
                 }
             }
             Etat::Erreur(e) => {
-                ui.label(format!("Mise à jour impossible : {e}"));
+                ui.label(format!("Mise à jour impossible : {e}. Version actuelle : {VERSION}."));
                 if ui.button("Réessayer").clicked() {
-                    self.telecharger(&ctx);
+                    // Une version trouvée se retélécharge ; sinon, c'est la recherche qui a échoué.
+                    if self.info.is_some() {
+                        self.telecharger(&ctx);
+                    } else {
+                        self.rechercher(&ctx);
+                    }
                 }
                 if ui.button("Fermer").clicked() {
-                    self.etat = Etat::Rien;
+                    self.ecarter();
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// État de la ligne après ce message, selon que la recherche vient d'un clic ou du démarrage.
+    fn apres(message: Message, demandee: bool) -> Etat {
+        let (tx, rx) = channel();
+        let mut maj = Maj { etat: Etat::Rien, info: None, rx: Some(rx), demandee, confiee: false };
+        tx.send(message).unwrap();
+        maj.suivre();
+        maj.etat
+    }
+
+    #[test]
+    fn recherche_du_demarrage_silencieuse() {
+        assert!(matches!(apres(Message::AJour, false), Etat::Rien));
+        assert!(matches!(apres(Message::RechercheEchouee("hors ligne".into()), false), Etat::Rien));
+    }
+
+    #[test]
+    fn recherche_demandee_toujours_suivie_d_un_resultat() {
+        assert!(matches!(apres(Message::AJour, true), Etat::AJour));
+        assert!(matches!(apres(Message::RechercheEchouee("hors ligne".into()), true), Etat::Erreur(e) if e == "hors ligne"));
+    }
+
+    #[test]
+    fn programme_pas_installe_dit_quoi_faire() {
+        // Les essais tournent depuis `target`, jamais installés par Velopack.
+        assert!(matches!(chercher(), Message::RechercheEchouee(e) if e.contains("Rotulus-Setup.exe")));
     }
 }

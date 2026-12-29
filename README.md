@@ -85,7 +85,7 @@ Ensuite, plus besoin de connexion.
 | Recharger le script | `F5` | `fn` + `F5` |
 | Plein écran | `F11` (`Échap` pour sortir) | `⌃⌘F` (`Échap` pour sortir) |
 
-Sur Mac, l'écran reste allumé tant que Rotulus suit la voix.
+L'écran reste allumé tant que Rotulus suit la voix.
 
 ## Écrire son premier script
 
@@ -205,7 +205,9 @@ La fenêtre « Noms des voix… » propose d'elle-même les étiquettes trouvée
 
 Au démarrage, Rotulus regarde s'il existe une nouvelle version et le signale par une ligne en bas de la fenêtre. Rien n'est téléchargé sans un clic sur « Télécharger ». La nouvelle version s'installe ensuite à la fermeture de Rotulus, ou tout de suite avec « Redémarrer maintenant ». Les réglages et les positions de lecture sont conservés.
 
-Sur Mac, le bouton « Rechercher une mise à jour » vérifie tout de suite. Rotulus doit être rangé dans **Applications** pour se mettre à jour, et macOS peut redemander l'accès au micro après une nouvelle version.
+Le bouton « Rechercher une mise à jour » vérifie tout de suite. La version installée est écrite à côté.
+
+Sur Mac, Rotulus doit être rangé dans **Applications** pour se mettre à jour, et macOS peut redemander l'accès au micro après une nouvelle version.
 
 ## Désinstallation
 
@@ -234,7 +236,7 @@ Rotulus ne collecte rien et n'envoie rien. Le son du micro est traité sur l'ord
 
 ## Signaler un problème
 
-Les bugs et les idées sont les bienvenus sur la [page des signalements](../../issues) (« Issues ») : un compte GitHub est nécessaire, et un signalement est public. Indiquer la version de Rotulus (sous Windows : Paramètres › Applications ; sur Mac : menu Rotulus › À propos de Rotulus), la carte graphique et son pilote ou le modèle du Mac, et, si possible, joindre un petit script qui reproduit le problème.
+Les bugs et les idées sont les bienvenus sur la [page des signalements](../../issues) (« Issues ») : un compte GitHub est nécessaire, et un signalement est public. Indiquer la version de Rotulus (écrite en haut de la fenêtre, à côté de « Rechercher une mise à jour »), la carte graphique et son pilote ou le modèle du Mac, et, si possible, joindre un petit script qui reproduit le problème.
 
 Sans compte GitHub, ou pour un message privé : contact@vena.city.
 
@@ -276,6 +278,7 @@ cargo test --no-default-features   # tests seuls
 | `src/glide.rs` | mouvement du texte à chaque changement de ligne |
 | `src/ecrans.rs` | Windows : passage d'un écran à l'autre quand leurs zooms diffèrent (contournement d'un bug de winit) |
 | `src/clavier.rs` | Windows : touches tapées quand la fenêtre a perdu le clavier (évite un son d'erreur de Windows) |
+| `src/veille.rs` | Windows : écran gardé allumé pendant le suivi |
 | `src/maj.rs`, `src/maj_mac.rs` | mises à jour, sous Windows et sur Mac |
 | `assets/logo/` | l'icône et le script qui la dessine |
 | `assets/mac/Info.plist` | identité de l'application Mac |

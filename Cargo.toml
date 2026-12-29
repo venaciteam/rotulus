@@ -1,6 +1,6 @@
 [package]
 name = "rotulus"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Prompteur qui suit la voix, pour Windows et Mac"
 # Avec une permission additionnelle pour les bibliothèques CUDA de NVIDIA (EXCEPTION.md).
@@ -35,7 +35,7 @@ zip = { version = "7", default-features = false, features = ["deflate-flate2-zli
 velopack = "1.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Reconnaissance vocale sur la puce graphique du Mac.

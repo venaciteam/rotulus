@@ -16,6 +16,8 @@ mod maj;
 mod numbers;
 mod script;
 mod tracker;
+#[cfg(windows)]
+mod veille;
 
 use std::path::PathBuf;
 
