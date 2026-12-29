@@ -36,19 +36,20 @@ fn demander(etat: EXECUTION_STATE) -> EXECUTION_STATE {
 mod tests {
     use super::*;
 
-    /// Relit l'état du fil en le remplaçant par lui-même.
-    fn ecran_garde() -> bool {
+    /// Ce que ce fil demande à Windows (relu en le remplaçant par lui-même).
+    fn demande() -> EXECUTION_STATE {
         let avant = demander(ES_CONTINUOUS);
         demander(avant | ES_CONTINUOUS);
-        avant & ES_DISPLAY_REQUIRED != 0
+        avant & (ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
     }
 
     #[test]
     fn ecran_garde_allume_pendant_le_suivi_seulement() {
-        assert!(!ecran_garde());
+        assert_eq!(demande(), 0);
         let garde = Awake::new();
-        assert!(ecran_garde());
+        assert_eq!(demande(), ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
         drop(garde);
-        assert!(!ecran_garde());
+        // Écran et mise en veille du PC : tout est rendu.
+        assert_eq!(demande(), 0);
     }
 }
