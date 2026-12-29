@@ -879,7 +879,13 @@ impl App {
             if ui.button("Rechercher une mise à jour").clicked() {
                 self.maj.rechercher(ui.ctx());
             }
-            ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION")));
+            // Seulement si elle tient sur la ligne : dans une petite fenêtre, la recherche la donne aussi.
+            let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let largeur = ui.painter().layout_no_wrap(version.into(), font, NOTE).size().x;
+            if ui.available_size_before_wrap().x >= largeur {
+                ui.weak(version);
+            }
         });
     }
 
