@@ -247,7 +247,7 @@ impl Maj {
                 }
             }
             Etat::Erreur(e) => {
-                ui.label(format!("Mise à jour impossible : {e}. Version installée : {VERSION}."));
+                ui.label(format!("Mise à jour impossible : {e}. Version actuelle : {VERSION}."));
                 if ui.button("Réessayer").clicked() {
                     // Une version trouvée se retélécharge ; sinon, c'est la recherche qui a échoué.
                     if self.info.is_some() {

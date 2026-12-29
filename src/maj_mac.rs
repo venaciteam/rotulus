@@ -364,7 +364,7 @@ impl Maj {
                 }
             }
             Etat::Erreur(e, trouvee) => {
-                ui.label(format!("Mise à jour impossible : {e}. Version installée : {VERSION}."));
+                ui.label(format!("Mise à jour impossible : {e}. Version actuelle : {VERSION}."));
                 if ui.button("Réessayer").clicked() {
                     action = Some(trouvee.clone().map_or(Action::Rechercher, Action::Telecharger));
                 }
